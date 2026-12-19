@@ -17,7 +17,10 @@ glimt-core = { path = "../glimt-core" }
 # ourselves (Metal on macOS, DX12 on Windows; no Vulkan/GL loaders).
 eframe = { workspace = true, features = ["wgpu_no_default_features", "clipboard"] }
 wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal"] }
-# Blocks on wgpu futures in --probe-gpu (already in the tree via eframe).
+# Native file dialogs. Default features are Linux-only.
+rfd = { version = "0.18.0", default-features = false }
+# Blocks on futures: wgpu in --probe-gpu, and the file dialog's on its own
+# thread (already in the tree via eframe).
 pollster = "1.0"
 # Own event loop so macOS Apple Events can be hooked before it starts.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }

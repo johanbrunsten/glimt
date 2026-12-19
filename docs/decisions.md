@@ -99,3 +99,39 @@ Direktkörning av binären i ett lugnare läge gav 169–202 ms (5 körningar). 
 ## D-007 Typsnitt i UI: Inter Regular + Medium (2026-12-19)
 
 Inter 4.1 (OFL-1.1), statiska TTF-filer, två vikter (~830 kB totalt). Ingen variabel font, eftersom den är större och egui inte behöver den. Kan delmängdas till latin för att spara cirka 500 kB om storleken blir ett problem.
+
+## D-008 En dokumenttråd per öppen fil (2026-12-19)
+
+**Beslut:** varje dokument öppnas, renderas och stängs på en egen bakgrundstråd (`glimt-core/src/worker.rs`). UI:t skickar kommandon och läser händelser via kanaler och väntar aldrig. Nya renderingsönskemål ersätter sådana som inte hunnit börja. Varje motoranrop körs i `catch_unwind`. Trådens stack är 8 MB, eftersom MuPDF rekurserar i C på djupt nästlade objekt.
+
+**Alternativ:** en gemensam arbetstråd (en tung fil blockerar då nästa) eller en trådpool direkt. Poolen, avbrytbara jobb och valet mellan modellerna i D-005 hör till spiken i M2. Gränssnittet mot UI:t (kommandon in, händelser ut) är tänkt att överleva det valet.
+
+**Följder för beteendet:** det öppna dokumentet ligger kvar på skärmen tills det nya är klart att visas. Misslyckas öppningen, eller avbryts lösenordsrutan, ligger det kvar.
+
+**Begränsning i M1:** kommer flera filer samtidigt öppnas bara den första. Resten loggas till stderr tills flikarna finns (M4).
+
+## D-009 Fildialog: `rfd` 0.18 (2026-12-19, godkänt av användaren)
+
+**Beslut:** `rfd` (MIT) utan standardfunktioner (de gäller bara Linux). Den tillför två crates: `rfd` och `objc2-uniform-type-identifiers`.
+
+**Alternativ:** egen kod mot NSOpenPanel och IFileOpenDialog. Avfärdat: mer `unsafe`, och Windows-delen går bara att testa i CI.
+
+**Användning:** dialogen skapas på huvudtråden (krav på macOS) och resultatet inväntas på en egen tråd, så UI:t fortsätter rita.
+
+## D-010 Tid till första sidan (2026-12-19)
+
+**Definition:** från att UI:t får sökvägen tills bildrutan med sidans textur har skickats till GPU:n, med appen redan igång. Mäts med `--measure-open N`. Upplösningen är en bildruta, eftersom visningen väntar på skärmens uppdatering (16,7 ms vid 60 Hz).
+
+**Mätt lokalt** (M1 Pro, release, fönster 1100×800 i 2x, load average cirka 4). "Utan cache" är fem nyskrivna kopior (`F_NOCACHE`), var och en öppnad en gång i en ny process. "Upprepat" är medianen i samma process, där filen ligger i diskcachen.
+
+| Fil | Utan cache | Upprepat | Mål |
+|---|---|---|---|
+| 100 MB, 200 sidor | 43–46 ms | 16,7 ms | ≤ 150 ms |
+| 1000 sidor text, 4 MB | 26–29 ms | 16,7 ms | – |
+| 100 MB utan xref (reparerad) | 48–60 ms | 16,9 ms | redovisas separat |
+
+**Förbehåll:** filerna är syntetiska och enkla. Reparationen går fort för att strömmarnas längder är korrekta, så att MuPDF kan hoppa över innehållet. En fil med felaktiga längder måste läsas i sin helhet. En tung första sida (kartor, CAD) styrs av renderingstiden och är inte mätt.
+
+**Följd:** MuPDF:s vanliga filström räcker gott. Memory-mapping motiveras inte av siffrorna.
+
+**Minne:** högsta RSS 139 MB efter 1 öppning av 100 MB-filen, 145 MB efter 10 och 147 MB efter 100. Binärstorlek på macOS: 12,96 MB (12,68 MB i M0).

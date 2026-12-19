@@ -146,6 +146,24 @@ jobs:
           done
           grep -q "^first_frame_ms=" run.txt
 
+      - name: Page on screen and time to first page
+        run: |
+          B="${{ steps.bin.outputs.path }}"
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          py=$(command -v python3 || command -v python)
+          # Non-ASCII file name on purpose.
+          cp crates/glimt-core/assets/selftest.pdf "Årsrapport.pdf"
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=shot.bmp \
+            to 120 "$B" "Årsrapport.pdf" > page.txt 2>&1 || { cat page.txt; exit 1; }
+          cat page.txt
+          "$py" scripts/check_screenshot.py shot.bmp
+          "$py" scripts/make_corpus.py
+          for f in text-1000 large-100mb large-100mb-no-xref; do
+            to 180 "$B" --measure-open 10 "bench/corpus/$f.pdf" > open.txt 2>&1 || { cat open.txt; exit 1; }
+            line=$(grep "^first_page median" open.txt | tr -d '\r') || { cat open.txt; exit 1; }
+            echo "$f: $line" | tee -a first-page.txt
+          done
+
       - name: Size and timing summary
         run: |
           B="${{ steps.bin.outputs.path }}"
@@ -162,6 +180,7 @@ jobs:
             echo "| GPU probe | $(grep gpu_probe probe.txt | tr -d '\r') |"
             echo "| Phases (last run) | $(grep -E '^phase' run.txt | tr -d '\r' | tr '\n' ' ') |"
             echo "| First frame (last run) | $(grep first_frame_ms run.txt | tr -d '\r') |"
+            while read -r l; do echo "| First page, ${l%%:*} | ${l#*: } |"; done < first-page.txt
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$size" -gt 31457280 ]; then
             echo "::warning::binary is larger than 30 MiB ($size bytes)"

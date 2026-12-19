@@ -6,10 +6,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod dialog;
+mod document;
 mod fonts;
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod measure;
 mod strings;
 
 use std::ffi::OsString;
@@ -36,12 +39,15 @@ glimt [FIL.pdf ...]
   --version                 Visa version
   --selftest                Rendera en inbäddad test-PDF och avsluta
   --exit-after-first-frame  Avsluta direkt efter första bildrutan (mätning)
+  --measure-open N          Öppna filen N gånger i samma fönster, skriv ut
+                            tiden till första sidan och avsluta
   --software                Tvinga programvarurendering (WARP på Windows)
   --probe-gpu               Mät wgpu-initiering utan fönster och avsluta
   --help                    Visa denna hjälp
 
 Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
-mottagna filer (för test av Öppna med).";
+mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
+dessutom en bild av fönstrets innehåll.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -51,12 +57,14 @@ struct Args {
     exit_after_first_frame: bool,
     software: bool,
     probe_gpu: bool,
+    measure_open: Option<u32>,
     files: Vec<PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let mut out = Args::default();
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--version" | "-V") => out.version = true,
             Some("--selftest") => out.selftest = true,
@@ -64,11 +72,21 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
             Some("--exit-after-first-frame") => out.exit_after_first_frame = true,
             Some("--software") => out.software = true,
             Some("--probe-gpu") => out.probe_gpu = true,
+            Some("--measure-open") => {
+                let n = args.next().and_then(|n| n.to_str()?.parse().ok());
+                match n {
+                    Some(n) if n > 0 => out.measure_open = Some(n),
+                    _ => return Err("--measure-open kräver ett antal".into()),
+                }
+            }
             // macOS passes -psn_* when launched from Finder on old systems.
             Some(s) if s.starts_with("-psn_") => {}
             Some(s) if s.starts_with('-') => return Err(format!("okänd flagga: {s}")),
             _ => out.files.push(PathBuf::from(arg)),
         }
+    }
+    if out.measure_open.is_some() && out.files.is_empty() {
+        return Err("--measure-open kräver en fil".into());
     }
     Ok(out)
 }
@@ -156,6 +174,8 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         started,
         exit_after_first_frame: args.exit_after_first_frame,
         smoke_duration,
+        smoke_screenshot: std::env::var_os("GLIMT_SMOKE_SCREENSHOT").map(PathBuf::from),
+        measure_open: args.measure_open,
         files: args.files,
     };
     let mut winit_app = eframe::create_native(
@@ -189,6 +209,15 @@ mod tests {
     #[test]
     fn unknown_flag_is_error() {
         assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn measure_open_needs_count_and_file() {
+        let a = parse(&["--measure-open", "5", "a.pdf"]).unwrap_or_default();
+        assert_eq!(a.measure_open, Some(5));
+        assert!(parse(&["--measure-open", "5"]).is_err());
+        assert!(parse(&["--measure-open", "a.pdf"]).is_err());
+        assert!(parse(&["a.pdf", "--measure-open", "0"]).is_err());
     }
 
     #[test]

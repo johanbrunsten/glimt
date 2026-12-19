@@ -5,6 +5,8 @@
 pub mod engine;
 pub mod mupdf_engine;
 pub mod selftest;
+pub mod worker;
 
-pub use engine::{EngineError, PdfDocument, PdfEngine, RgbaImage, Source};
+pub use engine::{EngineError, PageSize, PdfDocument, PdfEngine, RgbaImage, Source};
 pub use mupdf_engine::{MuPdfDocument, MuPdfEngine};
+pub use worker::{DocumentWorker, Event, PageImage};

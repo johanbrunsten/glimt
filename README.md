@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M0 (byggkedja).** Glimt öppnar ett tomt fönster men visar ännu inga PDF-filer. Se [milstolparna](#milstolpar).
+> **Status: M1 (öppna och rendera).** Glimt öppnar en PDF och visar första sidan. Bläddring, zoom, sökning och flikar saknas ännu. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -63,6 +63,15 @@ Mät kallstart på din egen Mac (stäng tunga appar först):
 scripts/measure-startup-macos.sh dist/Glimt.app 15
 ```
 
+Mät tiden från öppning till att första sidan syns, med appen redan igång:
+
+```sh
+scripts/make_corpus.py                # skapar testfiler i bench/corpus/ (ca 220 MB)
+./target/release/glimt --measure-open 20 bench/corpus/large-100mb.pdf
+```
+
+Egna filer kan läggas i `bench/local/`, som git ignorerar.
+
 ### Kommandoradsflaggor
 
 | Flagga | Betydelse |
@@ -70,6 +79,7 @@ scripts/measure-startup-macos.sh dist/Glimt.app 15
 | `--selftest` | Rendera en inbäddad PDF och kontrollera resultatet |
 | `--probe-gpu` | Mät wgpu-initiering utan fönster |
 | `--exit-after-first-frame` | Avsluta efter första bildrutan (mätning) |
+| `--measure-open N FIL` | Öppna filen N gånger i samma fönster och skriv ut tiden till första sidan |
 | `--software` | Tvinga programvarurendering (WARP på Windows) |
 
 På Windows skriver `glimt.exe` bara text om utdata omdirigeras, till exempel `glimt.exe --selftest > ut.txt`.
