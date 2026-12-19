@@ -18,6 +18,22 @@ pub enum Source<'a> {
     Bytes(&'a [u8]),
 }
 
+/// Page dimensions in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl PageSize {
+    /// The largest scale at which the page fits in a `width` x `height`
+    /// pixel box, or `None` for degenerate sizes.
+    pub fn fit_scale(self, width: u32, height: u32) -> Option<f32> {
+        let scale = (width as f32 / self.width).min(height as f32 / self.height);
+        (scale.is_finite() && scale > 0.0).then_some(scale)
+    }
+}
+
 /// A rendered page: tightly packed, non-premultiplied RGBA8, row-major.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -50,8 +66,20 @@ impl fmt::Debug for RgbaImage {
 pub enum EngineError {
     /// The document could not be opened or parsed.
     Open(String),
+    /// The file does not exist.
+    NotFound,
+    /// The OS refused to let us read the file.
+    AccessDenied,
+    /// The file is empty.
+    Empty,
+    /// The file opened but is not a PDF.
+    NotPdf,
     /// The document is encrypted and needs a password.
     NeedsPassword,
+    /// The supplied password was rejected.
+    WrongPassword,
+    /// The engine panicked; the job was abandoned.
+    Panicked(String),
     /// Page index outside `0..count`.
     PageOutOfRange { index: usize, count: usize },
     /// Rendering failed.
@@ -62,7 +90,13 @@ impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(m) => write!(f, "could not open document: {m}"),
+            Self::NotFound => write!(f, "file not found"),
+            Self::AccessDenied => write!(f, "access denied"),
+            Self::Empty => write!(f, "file is empty"),
+            Self::NotPdf => write!(f, "not a PDF file"),
             Self::NeedsPassword => write!(f, "document requires a password"),
+            Self::WrongPassword => write!(f, "wrong password"),
+            Self::Panicked(m) => write!(f, "engine panicked: {m}"),
             Self::PageOutOfRange { index, count } => {
                 write!(f, "page {index} out of range (document has {count})")
             }
@@ -78,13 +112,23 @@ pub trait PdfEngine {
     type Document: PdfDocument;
 
     /// Opens a document. Must not read the whole file up front.
-    fn open(&self, source: Source<'_>) -> Result<Self::Document, EngineError>;
+    ///
+    /// Encrypted documents give [`EngineError::NeedsPassword`] without a
+    /// password and [`EngineError::WrongPassword`] with a bad one.
+    fn open(
+        &self,
+        source: Source<'_>,
+        password: Option<&str>,
+    ) -> Result<Self::Document, EngineError>;
 }
 
 /// An open document.
 pub trait PdfDocument {
     /// Number of pages.
     fn page_count(&self) -> Result<usize, EngineError>;
+
+    /// Size of page `index` in points (1/72 inch), with rotation applied.
+    fn page_size(&self, index: usize) -> Result<PageSize, EngineError>;
 
     /// Renders page `index` (0-based) at `scale` (1.0 = 72 dpi).
     fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError>;

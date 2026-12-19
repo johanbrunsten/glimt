@@ -1,8 +1,11 @@
 //! MuPDF implementation of the engine traits (statically linked via the
 //! `mupdf` crate, without JavaScript, HTML/EPUB, OCR or system fonts).
 
-use crate::engine::{EngineError, PdfDocument, PdfEngine, RgbaImage, Source};
+use crate::engine::{EngineError, PageSize, PdfDocument, PdfEngine, RgbaImage, Source};
 use mupdf::{Colorspace, Matrix};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
 
 /// Largest side of a rendered page in pixels. Guards against absurd
 /// MediaBoxes or zoom levels allocating gigabytes.
@@ -21,26 +24,98 @@ pub struct MuPdfDocument {
 impl PdfEngine for MuPdfEngine {
     type Document = MuPdfDocument;
 
-    fn open(&self, source: Source<'_>) -> Result<MuPdfDocument, EngineError> {
-        let doc = match source {
+    fn open(
+        &self,
+        source: Source<'_>,
+        password: Option<&str>,
+    ) -> Result<MuPdfDocument, EngineError> {
+        let mut doc = match source {
             Source::Path(path) => {
+                check_readable(path)?;
                 let s = path
                     .to_str()
                     .ok_or_else(|| EngineError::Open("path is not valid UTF-8".into()))?;
-                mupdf::Document::open(s)
+                mupdf::Document::open(s).map_err(|e| {
+                    // Classify only after a failure: MuPDF repairs many files
+                    // whose header is missing or misplaced.
+                    if has_pdf_header(path) {
+                        EngineError::Open(e.to_string())
+                    } else {
+                        EngineError::NotPdf
+                    }
+                })?
             }
-            Source::Bytes(bytes) => mupdf::Document::from_bytes(bytes, "application/pdf"),
+            Source::Bytes(bytes) => mupdf::Document::from_bytes(bytes, "application/pdf")
+                .map_err(|e| EngineError::Open(e.to_string()))?,
+        };
+        if !doc.is_pdf() {
+            return Err(EngineError::NotPdf);
         }
-        .map_err(|e| EngineError::Open(e.to_string()))?;
 
-        if doc
-            .needs_password()
-            .map_err(|e| EngineError::Open(e.to_string()))?
-        {
-            return Err(EngineError::NeedsPassword);
+        let open_err = |e: mupdf::Error| EngineError::Open(e.to_string());
+        if doc.needs_password().map_err(open_err)? {
+            let password = password.ok_or(EngineError::NeedsPassword)?;
+            // A NUL byte cannot be part of a valid password (C string).
+            if password.contains('\0') || !doc.authenticate(password).map_err(open_err)? {
+                return Err(EngineError::WrongPassword);
+            }
         }
         Ok(MuPdfDocument { doc })
     }
+}
+
+/// Reports missing, unreadable and empty files as such, instead of through
+/// MuPDF's untyped error strings.
+fn check_readable(path: &Path) -> Result<(), EngineError> {
+    let io = |e: std::io::Error| match e.kind() {
+        ErrorKind::NotFound => EngineError::NotFound,
+        ErrorKind::PermissionDenied => EngineError::AccessDenied,
+        _ => EngineError::Open(e.to_string()),
+    };
+    // Metadata first: opening a directory fails with "access denied" on Windows.
+    if std::fs::metadata(path).map_err(io)?.is_dir() {
+        return Err(EngineError::NotPdf);
+    }
+    let len = File::open(path)
+        .and_then(|f| f.metadata())
+        .map_err(io)?
+        .len();
+    if len == 0 {
+        return Err(EngineError::Empty);
+    }
+    Ok(())
+}
+
+/// Whether `%PDF-` occurs in the first KiB, where readers look for it.
+fn has_pdf_header(path: &Path) -> bool {
+    let mut head = Vec::with_capacity(1024);
+    File::open(path)
+        .and_then(|f| f.take(1024).read_to_end(&mut head))
+        .is_ok()
+        && head.windows(5).any(|w| w == b"%PDF-")
+}
+
+impl MuPdfDocument {
+    fn load_page(&self, index: usize) -> Result<mupdf::Page, EngineError> {
+        let count = self.page_count()?;
+        match i32::try_from(index) {
+            Ok(n) if index < count => self
+                .doc
+                .load_page(n)
+                .map_err(|e| EngineError::Render(e.to_string())),
+            _ => Err(EngineError::PageOutOfRange { index, count }),
+        }
+    }
+}
+
+fn size_of(page: &mupdf::Page) -> Result<PageSize, EngineError> {
+    let b = page
+        .bounds()
+        .map_err(|e| EngineError::Render(e.to_string()))?;
+    Ok(PageSize {
+        width: b.x1 - b.x0,
+        height: b.y1 - b.y0,
+    })
 }
 
 impl PdfDocument for MuPdfDocument {
@@ -52,18 +127,15 @@ impl PdfDocument for MuPdfDocument {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError> {
-        let count = self.page_count()?;
-        if index >= count {
-            return Err(EngineError::PageOutOfRange { index, count });
-        }
-        let render = |e: mupdf::Error| EngineError::Render(e.to_string());
-        let page_no =
-            i32::try_from(index).map_err(|_| EngineError::PageOutOfRange { index, count })?;
-        let page = self.doc.load_page(page_no).map_err(render)?;
+    fn page_size(&self, index: usize) -> Result<PageSize, EngineError> {
+        size_of(&self.load_page(index)?)
+    }
 
-        let bounds = page.bounds().map_err(render)?;
-        let longest = (bounds.x1 - bounds.x0).max(bounds.y1 - bounds.y0) * scale;
+    fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError> {
+        let render = |e: mupdf::Error| EngineError::Render(e.to_string());
+        let page = self.load_page(index)?;
+        let size = size_of(&page)?;
+        let longest = size.width.max(size.height) * scale;
         if !scale.is_finite() || scale <= 0.0 || !longest.is_finite() {
             return Err(EngineError::Render(format!("invalid scale {scale}")));
         }

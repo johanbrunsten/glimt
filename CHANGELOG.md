@@ -5,6 +5,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M1: öppna PDF via fildialog (Ctrl/Cmd+O), dra-och-släpp, argument och "Öppna med" på macOS. Första sidan visas anpassad till fönstret.
+- M1: lösenordsskyddade filer, och tydliga felmeddelanden för filer som saknas, är tomma, skadade, oläsbara eller inte är PDF.
+- M1: `--measure-open` och skript för syntetiska testfiler.
 - M0: projektskelett, tomt fönster (egui/wgpu, Metal/DX12 med WARP-reserv), MuPDF statiskt länkat, `--selftest`, CI för Windows x64 och macOS arm64, release-flöde för taggar.
 
 ## [0.0.1-m0] - 2026-12-19

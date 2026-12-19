@@ -40,7 +40,7 @@ impl fmt::Display for SelftestReport {
 /// Runs the selftest. Errors describe what failed.
 pub fn run() -> Result<SelftestReport, EngineError> {
     let t0 = Instant::now();
-    let doc = MuPdfEngine.open(Source::Bytes(SELFTEST_PDF))?;
+    let doc = MuPdfEngine.open(Source::Bytes(SELFTEST_PDF), None)?;
     let open = t0.elapsed();
 
     let count = doc.page_count()?;
