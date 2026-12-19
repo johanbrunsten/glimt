@@ -3,6 +3,13 @@
 //! * The *document thread* owns the engine's document, which is not `Send`.
 //!   It opens the file, interprets pages and reads page sizes.
 //! * A few *render threads* rasterise interpreted pages, one tile each.
+//! * The *text thread* extracts text: first for pages on screen
+//!   ([`DocumentWorker::want_text`]), then for the search index.
+//! * The *search thread* looks for the latest query in the pages indexed so
+//!   far, and in the rest as they come (decision D-015).
+//!
+//! Indexing starts by itself but waits while pages are being rendered,
+//! unless a search needs it.
 //!
 //! The UI never blocks. Each frame it states everything it wants, most
 //! urgent first ([`DocumentWorker::want`]); jobs it no longer wants are
@@ -13,11 +20,14 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, PageSize, PdfDocument, PdfEngine, PixelRect, PreparedPage, RgbaImage, Source,
+    EngineError, PageSize, PageText, PdfDocument, PdfEngine, PixelRect, PreparedPage, RgbaImage,
+    Source,
 };
-use std::collections::{HashMap, HashSet};
+use crate::index::{Hit, IndexedPage, Query};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -33,6 +43,14 @@ const MAX_RENDER_THREADS: usize = 4;
 const SPARE_PAGES: usize = 8;
 /// Page sizes read between checks for more urgent work.
 const SIZE_BATCH: usize = 64;
+/// Interpreted pages waiting for the text thread.
+const TEXT_QUEUE: usize = 4;
+/// A search stops here; no reader goes through more.
+pub const MAX_HITS: usize = 100_000;
+/// Pages taken by the search thread at a time, and the longest it goes
+/// without reporting.
+const SEARCH_BATCH: usize = 64;
+const REPORT_EVERY: Duration = Duration::from_millis(8);
 
 /// One piece of a page at one scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,8 +98,68 @@ pub enum Event {
     },
     /// A page cannot be shown; the document stays usable.
     PageFailed { page: usize, error: EngineError },
+    /// Text asked for with [`DocumentWorker::want_text`]. Empty if it could
+    /// not be extracted.
+    Text { page: usize, text: Arc<PageText> },
+    /// Every page is indexed.
+    Indexed {
+        /// Since the document was opened.
+        took: Duration,
+        /// Bytes of text in the whole document.
+        text: usize,
+        /// Memory used by the index, in bytes.
+        memory: usize,
+    },
+    /// Progress of the latest search.
+    Search(SearchProgress),
     /// The document could not be opened. Terminal.
     Failed(EngineError),
+}
+
+/// The matches on one page, in reading order; at least one.
+#[derive(Debug, Clone)]
+pub struct PageHits {
+    pub page: usize,
+    pub source: Arc<IndexedPage>,
+    pub hits: Vec<Hit>,
+}
+
+#[derive(Debug)]
+pub struct SearchProgress {
+    /// From [`DocumentWorker::search`].
+    pub id: u64,
+    /// Matches not reported before.
+    pub found: Vec<PageHits>,
+    /// Pages searched so far.
+    pub searched: usize,
+    /// How many pages in a row have been searched, from the page where the
+    /// search started and on past the end of the document.
+    pub in_order: usize,
+    pub finished: bool,
+    /// Stopped at [`MAX_HITS`].
+    pub capped: bool,
+}
+
+/// Where a page is on its way into the index.
+#[derive(Debug, Clone)]
+enum Slot {
+    Missing,
+    Working,
+    Done(Arc<IndexedPage>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Rendering, or text for the screen.
+    Show,
+    Index,
+}
+
+struct Search {
+    id: u64,
+    query: Query,
+    /// The page to start from.
+    from: usize,
 }
 
 enum Prepared {
@@ -105,20 +183,32 @@ struct State {
     next_id: u64,
     /// Finished, but the UI has not seen the result yet.
     undelivered: HashSet<RenderJob>,
-    preparing: Option<(usize, CancelToken)>,
+    preparing: Option<(usize, Purpose, CancelToken)>,
     pages: HashMap<usize, Prepared>,
     /// Ready pages, least recently wanted first.
     recent: Vec<usize>,
+    /// Pages whose text the UI waits for, most urgent first.
+    wanted_text: Vec<usize>,
+    index: Vec<Slot>,
+    /// Where to look for the next page to index.
+    index_from: usize,
+    unindexed: usize,
+    /// Interpreted pages to be indexed.
+    index_queue: VecDeque<(usize, Arc<dyn PreparedPage>)>,
+    search: Option<Search>,
 }
 
 impl State {
     fn close(&mut self) {
         self.closed = true;
         self.wanted.clear();
+        self.wanted_text.clear();
+        self.index_queue.clear();
+        self.search = None;
         for running in &self.running {
             running.cancel.cancel();
         }
-        if let Some((_, cancel)) = &self.preparing {
+        if let Some((_, _, cancel)) = &self.preparing {
             cancel.cancel();
         }
     }
@@ -126,6 +216,62 @@ impl State {
     fn is_wanted(&self, page: usize) -> bool {
         self.wanted.iter().any(|j| j.page == page)
             || self.running.iter().any(|r| r.job.page == page)
+            || self.wanted_text.contains(&page)
+    }
+
+    /// The most urgent page that must be interpreted to be shown.
+    fn unprepared(&self) -> Option<usize> {
+        let mut wanted = self
+            .wanted
+            .iter()
+            .map(|j| j.page)
+            .chain(self.wanted_text.iter().copied());
+        wanted.find(|page| !self.pages.contains_key(page))
+    }
+
+    /// Cancels the interpretation of a page that is no longer wanted, or
+    /// that stands in the way of a more urgent one.
+    fn cancel_preparing(&self) {
+        if let Some((page, purpose, cancel)) = &self.preparing {
+            let keep = match purpose {
+                Purpose::Show => self.is_wanted(*page),
+                Purpose::Index => self.unprepared().is_none_or(|p| p == *page),
+            };
+            if !keep {
+                cancel.cancel();
+            }
+        }
+    }
+
+    /// Takes the next page to index, if this is the time for it.
+    fn next_to_index(&mut self) -> Option<usize> {
+        let idle = self.wanted.is_empty() && self.running.is_empty();
+        if self.unindexed == 0
+            || self.index_queue.len() >= TEXT_QUEUE
+            || !(idle || self.search.is_some())
+        {
+            return None;
+        }
+        let count = self.index.len();
+        let page = (0..count)
+            .map(|i| (self.index_from + i) % count)
+            .find(|page| matches!(self.index[*page], Slot::Missing))?;
+        self.index[page] = Slot::Working;
+        self.index_from = page + 1;
+        Some(page)
+    }
+
+    /// Puts back a page whose interpretation was cancelled.
+    fn retry_index(&mut self, page: usize) {
+        self.index[page] = Slot::Missing;
+        self.index_from = page;
+    }
+
+    /// Returns whether this was the last page.
+    fn indexed(&mut self, page: usize, text: IndexedPage) -> bool {
+        self.index[page] = Slot::Done(Arc::new(text));
+        self.unindexed -= 1;
+        self.unindexed == 0
     }
 
     /// Drops interpreted pages that have not been wanted for a while.
@@ -150,6 +296,10 @@ struct Shared {
     state: Mutex<State>,
     document_work: Condvar,
     render_work: Condvar,
+    text_work: Condvar,
+    search_work: Condvar,
+    /// The id of the latest search, to stop an outdated one without a lock.
+    latest_search: AtomicU64,
 }
 
 impl Shared {
@@ -192,6 +342,9 @@ impl Drop for DocumentWorker {
         self.shared.lock().close();
         self.shared.document_work.notify_all();
         self.shared.render_work.notify_all();
+        self.shared.text_work.notify_all();
+        self.shared.search_work.notify_all();
+        self.shared.latest_search.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -234,11 +387,6 @@ impl DocumentWorker {
                 running.cancel.cancel();
             }
         }
-        if let Some((page, cancel)) = &state.preparing {
-            if !jobs.iter().any(|j| j.page == *page) {
-                cancel.cancel();
-            }
-        }
         let mut seen = HashSet::new();
         for job in &jobs {
             if seen.insert(job.page) {
@@ -261,12 +409,38 @@ impl DocumentWorker {
                     .iter()
                     .any(|r| r.job == *job && !r.cancel.is_cancelled())
         });
-        let work = !state.wanted.is_empty();
+        state.cancel_preparing();
         drop(state);
-        if work {
-            self.shared.document_work.notify_all();
-            self.shared.render_work.notify_all();
+        // Also when nothing is wanted: then there is time for indexing.
+        self.shared.document_work.notify_all();
+        self.shared.render_work.notify_all();
+    }
+
+    /// Replaces the pages whose text is wanted, most urgent first. The text
+    /// arrives as [`Event::Text`].
+    pub fn want_text(&self, pages: Vec<usize>) {
+        let mut state = self.shared.lock();
+        state.wanted_text = pages;
+        state.cancel_preparing();
+        drop(state);
+        self.shared.document_work.notify_all();
+        self.shared.text_work.notify_all();
+    }
+
+    /// Replaces the current search. Pages are searched from page `from`
+    /// on, and then from the first. Returns the id of the search; `None`
+    /// as query only stops the current one.
+    pub fn search(&self, query: Option<Query>, from: usize) -> u64 {
+        let mut state = self.shared.lock();
+        let id = self.shared.latest_search.fetch_add(1, Ordering::Relaxed) + 1;
+        if query.is_some() {
+            state.index_from = from;
         }
+        state.search = query.map(|query| Search { id, query, from });
+        drop(state);
+        self.shared.document_work.notify_all();
+        self.shared.search_work.notify_all();
+        id
     }
 
     /// The next event, if any. Never blocks.
@@ -299,29 +473,53 @@ fn document_thread<E: PdfEngine>(engine: &E, path: &Path, shared: &Arc<Shared>, 
     let Some((doc, page_count, first_size)) = open(engine, path, shared, out) else {
         return;
     };
+    let opened = Instant::now();
+    {
+        let mut state = shared.lock();
+        state.index = vec![Slot::Missing; page_count];
+        state.unindexed = page_count;
+    }
     let count = std::thread::available_parallelism()
         .map_or(2, |n| n.get().saturating_sub(1))
         .clamp(1, MAX_RENDER_THREADS);
-    let mut render_threads = Vec::new();
+    let mut threads = Vec::new();
     for _ in 0..count {
         let (shared, out) = (shared.clone(), out.clone());
         match thread("glimt-render", move || render_thread(&shared, &out)) {
-            Ok(handle) => render_threads.push(handle),
+            Ok(handle) => threads.push(handle),
             Err(e) => eprintln!("glimt: could not start render thread: {e}"),
         }
     }
-    if render_threads.is_empty() {
+    if threads.is_empty() {
         let message = "no render threads".into();
         return out.emit(Event::Failed(EngineError::Panicked(message)));
+    }
+
+    // Without these the document can still be read.
+    let (for_text, for_search) = (shared.clone(), shared.clone());
+    let (text_out, search_out) = (out.clone(), out.clone());
+    match thread("glimt-text", move || {
+        text_thread(&for_text, &text_out, opened)
+    }) {
+        Ok(handle) => threads.push(handle),
+        Err(e) => eprintln!("glimt: could not start text thread: {e}"),
+    }
+    match thread("glimt-search", move || {
+        search_thread(&for_search, &search_out);
+    }) {
+        Ok(handle) => threads.push(handle),
+        Err(e) => eprintln!("glimt: could not start search thread: {e}"),
     }
 
     serve(&doc, page_count, first_size, shared, out);
 
     // Interpreted pages may refer to the document, so it goes last.
-    for handle in render_threads {
+    for handle in threads {
         let _ = handle.join();
     }
-    shared.lock().pages.clear();
+    let mut state = shared.lock();
+    state.pages.clear();
+    state.index_queue.clear();
 }
 
 /// Opens the document, asking for a password as many times as it takes.
@@ -396,17 +594,28 @@ fn serve(
             if state.closed {
                 return;
             }
-            let unprepared = |j: &&RenderJob| !state.pages.contains_key(&j.page);
-            if let Some(job) = state.wanted.iter().find(unprepared) {
-                break Some(job.page);
+            if let Some(page) = state.unprepared() {
+                break Some((page, Purpose::Show));
             }
             if sized < page_count {
                 break None;
             }
+            if let Some(page) = state.next_to_index() {
+                match state.pages.get(&page) {
+                    Some(Prepared::Ready(ready)) => {
+                        let ready = ready.clone();
+                        state.index_queue.push_back((page, ready));
+                        shared.text_work.notify_all();
+                        continue;
+                    }
+                    // The text thread handles failed pages too.
+                    _ => break Some((page, Purpose::Index)),
+                }
+            }
             state = wait(&shared.document_work, state);
         };
 
-        let Some(page) = next else {
+        let Some((page, purpose)) = next else {
             drop(state);
             let end = (sized + SIZE_BATCH).min(page_count);
             let sizes = (sized..end)
@@ -426,7 +635,7 @@ fn serve(
         };
 
         let cancel = CancelToken::default();
-        state.preparing = Some((page, cancel.clone()));
+        state.preparing = Some((page, purpose, cancel.clone()));
         drop(state);
         let result = guarded(|| doc.prepare_page(page, &cancel));
 
@@ -434,22 +643,62 @@ fn serve(
         state.preparing = None;
         match result {
             Ok(prepared) => {
-                state
-                    .pages
-                    .insert(page, Prepared::Ready(Arc::new(prepared)));
-                state.recent.push(page);
-                state.evict();
+                let prepared: Arc<dyn PreparedPage> = Arc::new(prepared);
+                if purpose == Purpose::Index {
+                    state.index_queue.push_back((page, prepared.clone()));
+                }
+                // A page being indexed may have become wanted meanwhile.
+                if purpose == Purpose::Show || state.is_wanted(page) {
+                    state.pages.insert(page, Prepared::Ready(prepared));
+                    state.recent.push(page);
+                    state.evict();
+                }
                 drop(state);
                 shared.render_work.notify_all();
+                shared.text_work.notify_all();
             }
             // Wanted again later: it is then prepared from the start.
-            Err(EngineError::Cancelled) => {}
+            Err(EngineError::Cancelled) => {
+                if purpose == Purpose::Index {
+                    state.retry_index(page);
+                }
+            }
             Err(error) => {
-                fail_page(&mut state, page);
+                if purpose == Purpose::Index {
+                    // Reported when somebody wants to see the page.
+                    state.index_queue.push_back((page, Arc::new(NoText)));
+                } else {
+                    fail_page(&mut state, page);
+                }
                 drop(state);
-                out.emit(Event::PageFailed { page, error });
+                shared.text_work.notify_all();
+                if purpose == Purpose::Show {
+                    out.emit(Event::PageFailed { page, error });
+                }
             }
         }
+    }
+}
+
+/// Stands in for a page that could not be interpreted, in the index.
+struct NoText;
+
+impl PreparedPage for NoText {
+    fn size(&self) -> PageSize {
+        PageSize::A4
+    }
+
+    fn render(
+        &self,
+        _scale: f32,
+        _area: PixelRect,
+        _cancel: &CancelToken,
+    ) -> Result<RgbaImage, EngineError> {
+        Err(EngineError::Render("no page".into()))
+    }
+
+    fn text(&self) -> Result<PageText, EngineError> {
+        Ok(PageText::default())
     }
 }
 
@@ -498,6 +747,10 @@ fn render_thread(shared: &Shared, out: &Emitter) {
 
         state = shared.lock();
         state.running.retain(|r| r.id != id);
+        if state.running.is_empty() && state.wanted.is_empty() {
+            // Time for indexing.
+            shared.document_work.notify_all();
+        }
         let event = match result {
             // Cancelled too late to matter: the work is done, but nobody
             // is waiting for it.
@@ -523,6 +776,182 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         out.emit(event);
         state = shared.lock();
     }
+}
+
+fn text_thread(shared: &Shared, out: &Emitter, opened: Instant) {
+    let (mut total, mut memory) = (0, 0);
+    let mut state = shared.lock();
+    loop {
+        if state.closed {
+            return;
+        }
+        let known = |page: &usize| state.pages.contains_key(page);
+        if let Some(i) = state.wanted_text.iter().position(known) {
+            let page = state.wanted_text.remove(i);
+            let prepared = match state.pages.get(&page) {
+                Some(Prepared::Ready(prepared)) => Some(prepared.clone()),
+                _ => None,
+            };
+            drop(state);
+            let text = prepared
+                .and_then(|p| guarded(|| p.text()).ok())
+                .unwrap_or_default();
+            out.emit(Event::Text {
+                page,
+                text: Arc::new(text),
+            });
+            state = shared.lock();
+        } else if let Some((page, prepared)) = state.index_queue.pop_front() {
+            drop(state);
+            shared.document_work.notify_all();
+            let indexed = guarded(|| Ok(IndexedPage::new(prepared.text()?.text)));
+            drop(prepared);
+            // A page without readable text has no matches.
+            let indexed = indexed.unwrap_or_default();
+            total += indexed.text().trim().len();
+            memory += indexed.bytes();
+            state = shared.lock();
+            let last = state.indexed(page, indexed);
+            shared.search_work.notify_all();
+            if last {
+                drop(state);
+                out.emit(Event::Indexed {
+                    took: opened.elapsed(),
+                    text: total,
+                    memory,
+                });
+                state = shared.lock();
+            }
+        } else {
+            state = wait(&shared.text_work, state);
+        }
+    }
+}
+
+/// How far the search thread has come with one query.
+struct Progress {
+    id: u64,
+    query: Query,
+    from: usize,
+    /// By page.
+    searched: Vec<bool>,
+    count: usize,
+    in_order: usize,
+    hits: usize,
+    finished: bool,
+    reported: bool,
+}
+
+impl Progress {
+    fn new(search: &Search, pages: usize) -> Self {
+        Self {
+            id: search.id,
+            query: search.query.clone(),
+            from: search.from.min(pages.saturating_sub(1)),
+            searched: vec![false; pages],
+            count: 0,
+            in_order: 0,
+            hits: 0,
+            finished: false,
+            reported: false,
+        }
+    }
+
+    /// Indexed pages not searched yet, in search order.
+    fn next_pages(&self, index: &[Slot]) -> Vec<(usize, Arc<IndexedPage>)> {
+        let pages = index.len();
+        (self.in_order..pages)
+            .map(|i| (self.from + i) % pages)
+            .filter(|page| !self.searched[*page])
+            .filter_map(|page| match &index[page] {
+                Slot::Done(text) => Some((page, text.clone())),
+                _ => None,
+            })
+            .take(SEARCH_BATCH)
+            .collect()
+    }
+
+    fn done_with(&mut self, page: usize) {
+        self.searched[page] = true;
+        self.count += 1;
+        let pages = self.searched.len();
+        while self.in_order < pages && self.searched[(self.from + self.in_order) % pages] {
+            self.in_order += 1;
+        }
+    }
+}
+
+fn search_thread(shared: &Shared, out: &Emitter) {
+    let mut progress: Option<Progress> = None;
+    let mut state = shared.lock();
+    loop {
+        if state.closed {
+            return;
+        }
+        let Some(search) = &state.search else {
+            progress = None;
+            state = wait(&shared.search_work, state);
+            continue;
+        };
+        let current = match progress.take() {
+            Some(p) if p.id == search.id => p,
+            _ => Progress::new(search, state.index.len()),
+        };
+        let current = progress.insert(current);
+        let pages = if current.finished {
+            Vec::new()
+        } else {
+            current.next_pages(&state.index)
+        };
+        // The first report tells the UI that older matches are outdated.
+        if pages.is_empty() && current.reported {
+            state = wait(&shared.search_work, state);
+            continue;
+        }
+        drop(state);
+        if search_pages(current, pages, shared, out).is_none() {
+            progress = None;
+        }
+        state = shared.lock();
+    }
+}
+
+/// Searches `pages` and reports. `None` if there is a newer search.
+fn search_pages(
+    progress: &mut Progress,
+    pages: Vec<(usize, Arc<IndexedPage>)>,
+    shared: &Shared,
+    out: &Emitter,
+) -> Option<()> {
+    let started = Instant::now();
+    let mut found = Vec::new();
+    for (page, source) in pages {
+        if shared.latest_search.load(Ordering::Relaxed) != progress.id {
+            return None;
+        }
+        let room = MAX_HITS - progress.hits;
+        let hits = guarded(|| Ok(source.search(&progress.query, room))).unwrap_or_default();
+        progress.hits += hits.len();
+        progress.done_with(page);
+        if !hits.is_empty() {
+            found.push(PageHits { page, source, hits });
+        }
+        if progress.hits == MAX_HITS || started.elapsed() >= REPORT_EVERY {
+            break;
+        }
+    }
+    let capped = progress.hits == MAX_HITS;
+    progress.finished = capped || progress.count == progress.searched.len();
+    progress.reported = true;
+    out.emit(Event::Search(SearchProgress {
+        id: progress.id,
+        found,
+        searched: progress.count,
+        in_order: progress.in_order,
+        finished: progress.finished,
+        capped,
+    }));
+    Some(())
 }
 
 /// Runs an engine call, turning a panic into an error.

@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M2 (läsmotor).** Glimt öppnar en PDF och låter dig scrolla, zooma och hoppa till en sida. Sökning, flikar och textmarkering saknas ännu. Se [milstolparna](#milstolpar).
+> **Status: M3 (sökning).** Glimt öppnar en PDF och låter dig scrolla, zooma, hoppa till en sida och söka. Flikar och textmarkering saknas ännu. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -36,9 +36,19 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 | Öppna | Cmd+O | Ctrl+O |
 | Zooma | Cmd + plus/minus, Cmd+hjul, nyp | Ctrl + plus/minus, Ctrl+hjul |
 | Anpassa sida / 100 % / anpassa bredd | Cmd+0 / Cmd+1 / Cmd+2 | Ctrl+0 / Ctrl+1 / Ctrl+2 |
+| Sök / stäng sökningen | Cmd+F / Esc | Ctrl+F / Esc |
+| Nästa / föregående träff | Enter / Skift+Enter, Cmd+G / Cmd+Skift+G | Enter / Skift+Enter, F3 / Skift+F3 |
 | Gå till sida | Cmd+Option+G | Ctrl+G |
 | En skärm ner / upp | Mellanslag, Page Down / Skift+mellanslag, Page Up | samma |
 | Första / sista sidan | Home / End | samma |
+
+## Så matchar sökningen
+
+- Stora och små bokstäver spelar ingen roll. Å, ä och ö är egna bokstäver: "a" hittar inte "å".
+- Ligaturer och liknande är lika med sina bokstäver: "ﬁ" är "fi" och "m²" är "m2".
+- Bindestreck i radslut är valfria: "avlopps-" + "vatten" hittas både som "avloppsvatten" och "avlopps-vatten".
+- Radbrytningar och flera mellanslag räknas som ett mellanslag.
+- "Hela ord" utesluter träffar inne i längre ord.
 
 ## Integritet och säkerhet
 
@@ -52,7 +62,8 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - **Kinesiska, japanska och koreanska tecken** visas som rutor om typsnittet inte är inbäddat i PDF-filen. Glimt skickar inte med CJK-typsnitt, eftersom de skulle nästan tredubbla filstorleken (35 MB i stället för 13 MB).
 - **Windows utan grafikkort:** Glimt startar med programvarurendering, men scroll och zoom är då mycket långsamma.
 - **Skärmläsarstöd** är begränsat. egui har bara delvis stöd via AccessKit.
-- **Tecken med fristående diakriter:** sökningen normaliserar Unicode (NFKC). Ett "å" som PDF-filen ritat som ett "a" plus en separat ring hittas därför inte som "å".
+- **Tecken med fristående diakriter:** ett "å" som är lagrat som "a" direkt följt av en ring hittas som "å". Ligger ringen någon annanstans i texten, som i vissa äldre filer, hittas ordet inte.
+- **Sökträffar över sidbrytningar** hittas inte.
 - **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
 - Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
 
@@ -94,6 +105,7 @@ Lägg egna filer i `bench/local/`, som git ignorerar. Skriptet behöver bara Pyt
 | `--exit-after-first-frame` | Avsluta efter första bildrutan (mätning) |
 | `--measure-open N FIL` | Öppna filen N gånger i samma fönster och skriv ut tiden till första sidan |
 | `--measure-scroll FIL` | Scrolla, zooma och hoppa automatiskt och skriv ut bildfrekvens och väntetider |
+| `--measure-search TEXT FIL` | Mät textindex, första träff och sökning, utan fönster |
 | `--software` | Tvinga programvarurendering (WARP på Windows) |
 
 På Windows skriver `glimt.exe` bara text om utdata omdirigeras, till exempel `glimt.exe --selftest > ut.txt`.

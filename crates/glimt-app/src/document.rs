@@ -1,13 +1,16 @@
 //! UI-side state of one document: its worker, the reading view, the tile
 //! cache and the password prompt.
 
+use crate::app::ACCENT;
+use crate::search::{Action, Search};
 use crate::strings;
 use crate::tiles::{self, TileCache, PAPER};
 use crate::view::{Fit, Placed, View, ACTUAL_SIZE};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Shape,
+    Stroke, Vec2,
 };
-use glimt_core::{DocumentWorker, EngineError, Event, MuPdfEngine, RenderJob};
+use glimt_core::{DocumentWorker, EngineError, Event, MuPdfEngine, Quad, RenderJob};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,6 +24,8 @@ const PREVIEW_AFTER: Duration = Duration::from_millis(100);
 const UPLOAD_PER_FRAME: usize = 24 * 1024 * 1024;
 /// Previews are kept ready for this many pages in each direction.
 const PREVIEW_PAGES: usize = 6;
+/// Matches are located this many pages before they scroll into view.
+const MARKED_PAGES: usize = 2;
 /// Points per press of an arrow key.
 const ARROW_STEP: f64 = 80.0;
 const SCROLLBAR: f32 = 10.0;
@@ -59,6 +64,7 @@ pub struct Document {
     pub password: Option<PasswordPrompt>,
     pub timing: OpenTiming,
     pub quality: Quality,
+    pub search: Search,
     worker: DocumentWorker,
     opened: Option<Instant>,
     cache: TileCache,
@@ -96,6 +102,7 @@ impl Document {
             password: None,
             timing: OpenTiming::default(),
             quality: Quality::Blank,
+            search: Search::default(),
             worker,
             opened: None,
             cache: TileCache::default(),
@@ -154,6 +161,12 @@ impl Document {
                     );
                     self.failed.insert(page);
                 }
+                Event::Text { page, text } => self.search.receive_text(page, text),
+                Event::Indexed { text, .. } => self.search.indexed = Some(text),
+                Event::Search(progress) => {
+                    let pages = self.page_count();
+                    self.search.receive(progress, pages);
+                }
                 Event::Failed(error) => return Err(error),
             }
         }
@@ -209,6 +222,45 @@ impl Document {
     pub fn set_fit(&mut self, fit: Fit) {
         if let Some(view) = &mut self.view {
             view.set_fit(fit);
+        }
+    }
+
+    /// Opens the search panel, or moves the keyboard back to it.
+    pub fn open_search(&mut self) {
+        let reopened = !std::mem::replace(&mut self.search.open, true);
+        self.search.focus = true;
+        if reopened {
+            // The last query is still in the field.
+            self.search_action(Action::Changed);
+        }
+    }
+
+    pub fn search_action(&mut self, action: Action) {
+        match action {
+            Action::Changed => {
+                let page = self.view.as_ref().map_or(0, View::current_page);
+                self.search.start(&self.worker, page);
+            }
+            Action::Next => self.search.step(true),
+            Action::Previous => self.search.step(false),
+            Action::Choose(number) => self.search.choose(number),
+            Action::Close => self.search.close(&self.worker),
+        }
+    }
+
+    /// Goes to the chosen match when its place is known.
+    fn reveal_match(&mut self) {
+        let (Some(view), Some((page, quads))) = (&mut self.view, self.search.take_reveal()) else {
+            return;
+        };
+        self.glide = 0.0;
+        let all = quads
+            .iter()
+            .map(Quad::bounds)
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        match all {
+            Some(area) => view.show_area(page, area),
+            None => view.go_to_page(page),
         }
     }
 
@@ -318,6 +370,14 @@ impl Document {
     pub fn update(&mut self, ctx: &egui::Context, area: Rect) {
         let Some(view) = &mut self.view else { return };
         view.resize(area.size());
+        self.reveal_match();
+        let Some(view) = &self.view else { return };
+        if self.search.open {
+            let visible = view.visible();
+            let near = visible.start.saturating_sub(MARKED_PAGES)
+                ..(visible.end + MARKED_PAGES).min(view.page_count());
+            self.search.want_texts(&self.worker, near);
+        }
         let y = view.y();
         if y != self.last_y {
             self.direction = (y - self.last_y).signum();
@@ -513,9 +573,35 @@ impl Document {
                     painter.image(texture, rect, uv, Color32::WHITE);
                 }
             }
+            self.paint_marks(
+                &painter.with_clip_rect(frame.intersect(area)),
+                page,
+                frame.min,
+            );
         }
         for (thumb, color) in &self.thumbs {
             painter.rect_filled(*thumb, CornerRadius::same(4), *color);
+        }
+    }
+}
+
+impl Document {
+    /// Marks the matches on a page whose corner is at `corner`.
+    fn paint_marks(&self, painter: &egui::Painter, page: usize, corner: egui::Pos2) {
+        let Some(view) = &self.view else { return };
+        let zoom = view.zoom() as f32;
+        for (quad, chosen) in self.search.marks(page) {
+            let points = quad.0.map(|(x, y)| corner + vec2(x, y) * zoom).to_vec();
+            // Light enough that black text keeps its contrast.
+            let (fill, stroke) = if chosen {
+                (
+                    ACCENT.gamma_multiply(0.4),
+                    Stroke::new(2.0, Color32::from_rgb(0x9A, 0x5B, 0x00)),
+                )
+            } else {
+                (ACCENT.gamma_multiply(0.3), Stroke::NONE)
+            };
+            painter.add(Shape::convex_polygon(points, fill, stroke));
         }
     }
 }

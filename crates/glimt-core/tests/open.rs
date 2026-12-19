@@ -5,8 +5,8 @@
 
 use glimt_core::selftest::SELFTEST_PDF;
 use glimt_core::{
-    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PdfDocument, PdfEngine,
-    PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
+    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PageText, PdfDocument,
+    PdfEngine, PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -185,6 +185,10 @@ impl PdfDocument for PanickingDocument {
 struct PanickingPage(usize);
 
 impl PreparedPage for PanickingPage {
+    fn text(&self) -> Result<PageText, EngineError> {
+        Ok(PageText::default())
+    }
+
     fn size(&self) -> PageSize {
         PageSize::A4
     }

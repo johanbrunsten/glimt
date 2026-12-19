@@ -3,10 +3,11 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, PageSize, PdfDocument, PdfEngine, PixelRect, PreparedPage, RgbaImage, Source,
+    EngineError, PageSize, PageText, PdfDocument, PdfEngine, PixelRect, PreparedPage, Quad,
+    RgbaImage, Source,
 };
 use crate::mupdf_raw as raw;
-use mupdf::{Device, DisplayList, Matrix};
+use mupdf::{Device, DisplayList, Matrix, TextPageFlags};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -196,5 +197,34 @@ impl PreparedPage for MuPdfPage {
         });
         raw::limit_store();
         image
+    }
+
+    fn text(&self) -> Result<PageText, EngineError> {
+        // Clipped: text outside the page could be found but not seen.
+        let page = self
+            .list
+            .to_text_page(TextPageFlags::CLIP)
+            .map_err(render_error)?;
+        let mut out = PageText::default();
+        let (x, y) = self.origin;
+        for block in page.blocks() {
+            // Only text blocks have lines.
+            for line in block.lines() {
+                for c in line.chars() {
+                    let Some(value) = c.char() else { continue };
+                    let at = u32::try_from(out.text.len())
+                        .map_err(|_| EngineError::Render("too much text".into()))?;
+                    let q = c.quad();
+                    let corner = |p: mupdf::Point| (p.x - x, p.y - y);
+                    // A line break inside a line would be taken for its end.
+                    out.text.push(if value == '\n' { ' ' } else { value });
+                    out.chars
+                        .push((at, Quad([q.ul, q.ur, q.lr, q.ll].map(corner))));
+                }
+                out.text.push('\n');
+            }
+        }
+        raw::limit_store();
+        Ok(out)
     }
 }

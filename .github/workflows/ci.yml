@@ -157,6 +157,10 @@ jobs:
             to 120 "$B" "Årsrapport.pdf" > page.txt 2>&1 || { cat page.txt; exit 1; }
           cat page.txt
           "$py" scripts/check_screenshot.py shot.bmp
+          # The same with the search panel open and a match marked.
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=search.bmp GLIMT_SMOKE_SEARCH=avloppsvatten \
+            to 120 "$B" crates/glimt-core/tests/data/search.pdf
+          "$py" scripts/check_screenshot.py search.bmp --marks
 
       # Slow runners must not fail the build: results are compared with
       # bench/baseline and only give warnings.

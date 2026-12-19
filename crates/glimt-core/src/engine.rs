@@ -8,6 +8,7 @@
 
 use crate::cancel::CancelToken;
 use std::fmt;
+use std::ops::Range;
 use std::path::Path;
 
 /// Where a document comes from.
@@ -84,6 +85,58 @@ impl RgbaImage {
 impl fmt::Debug for RgbaImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "RgbaImage({}x{})", self.width, self.height)
+    }
+}
+
+/// Four corners in points from the page's top left corner: top left, top
+/// right, bottom right, bottom left as the text is read. Not always an
+/// upright rectangle, since text can be rotated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quad(pub [(f32, f32); 4]);
+
+impl Quad {
+    /// The smallest upright rectangle around it: (left, top, right, bottom).
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        self.0.iter().fold(start, |(l, t, r, b), (x, y)| {
+            (l.min(*x), t.min(*y), r.max(*x), b.max(*y))
+        })
+    }
+}
+
+/// The text of a page in reading order, and where each character is.
+#[derive(Debug, Clone, Default)]
+pub struct PageText {
+    /// Every line ends with `\n`.
+    pub text: String,
+    /// Byte offset in `text` and place of each character except `\n`.
+    pub chars: Vec<(u32, Quad)>,
+}
+
+impl PageText {
+    /// The area covered by a byte range of `text`, one piece per line.
+    pub fn quads(&self, range: Range<u32>) -> Vec<Quad> {
+        let from = self.chars.partition_point(|(at, _)| *at < range.start);
+        let mut quads: Vec<Quad> = Vec::new();
+        let mut last = range.start;
+        for (at, quad) in self.chars[from..]
+            .iter()
+            .take_while(|(at, _)| *at < range.end)
+        {
+            let same_line = self
+                .text
+                .get(last as usize..*at as usize)
+                .is_some_and(|between| !between.contains('\n'));
+            match quads.last_mut() {
+                Some(line) if same_line => {
+                    line.0[1] = quad.0[1];
+                    line.0[2] = quad.0[2];
+                }
+                _ => quads.push(*quad),
+            }
+            last = *at;
+        }
+        quads
     }
 }
 
@@ -186,4 +239,7 @@ pub trait PreparedPage: Send + Sync + 'static {
         area: PixelRect,
         cancel: &CancelToken,
     ) -> Result<RgbaImage, EngineError>;
+
+    /// Extracts the text. The same page always gives the same text.
+    fn text(&self) -> Result<PageText, EngineError>;
 }

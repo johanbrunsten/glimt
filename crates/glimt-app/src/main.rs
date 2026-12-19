@@ -13,6 +13,7 @@ mod gpu;
 #[cfg(target_os = "macos")]
 mod macos_open;
 mod measure;
+mod search;
 mod strings;
 mod tiles;
 mod view;
@@ -45,13 +46,15 @@ glimt [FIL.pdf ...]
                             tiden till första sidan och avsluta
   --measure-scroll          Scrolla, zooma och hoppa i filen automatiskt,
                             skriv ut bildfrekvens och väntetider och avsluta
+  --measure-search TEXT     Sök i filen utan fönster, skriv ut tiderna för
+                            textutdrag, första träff och sökning och avsluta
   --software                Tvinga programvarurendering (WARP på Windows)
   --probe-gpu               Mät wgpu-initiering utan fönster och avsluta
   --help                    Visa denna hjälp
 
 Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
 mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
-dessutom en bild av fönstrets innehåll.";
+dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -63,6 +66,7 @@ struct Args {
     probe_gpu: bool,
     measure_open: Option<u32>,
     measure_scroll: bool,
+    measure_search: Option<String>,
     files: Vec<PathBuf>,
 }
 
@@ -84,6 +88,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                     _ => return Err("--measure-open kräver ett antal".into()),
                 }
             }
+            Some("--measure-search") => {
+                let text = args.next().and_then(|t| t.into_string().ok());
+                out.measure_search = Some(text.ok_or("--measure-search kräver en text")?);
+            }
             Some("--measure-scroll") => out.measure_scroll = true,
             // macOS passes -psn_* when launched from Finder on old systems.
             Some(s) if s.starts_with("-psn_") => {}
@@ -93,6 +101,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     }
     if out.measure_open.is_some() && out.files.is_empty() {
         return Err("--measure-open kräver en fil".into());
+    }
+    if out.measure_search.is_some() && out.files.is_empty() {
+        return Err("--measure-search kräver en fil".into());
     }
     if out.measure_scroll && out.files.is_empty() {
         return Err("--measure-scroll kräver en fil".into());
@@ -141,6 +152,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let (Some(text), Some(file)) = (&args.measure_search, args.files.first()) {
+        return match measure::search(file, text) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("glimt: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run_gui(started, args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -184,6 +204,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         exit_after_first_frame: args.exit_after_first_frame,
         smoke_duration,
         smoke_screenshot: std::env::var_os("GLIMT_SMOKE_SCREENSHOT").map(PathBuf::from),
+        smoke_search: std::env::var("GLIMT_SMOKE_SEARCH").ok(),
         measure_open: args.measure_open,
         measure_scroll: args.measure_scroll,
         files: args.files,
@@ -228,6 +249,14 @@ mod tests {
         assert!(parse(&["--measure-open", "5"]).is_err());
         assert!(parse(&["--measure-open", "a.pdf"]).is_err());
         assert!(parse(&["a.pdf", "--measure-open", "0"]).is_err());
+    }
+
+    #[test]
+    fn measure_search_needs_text_and_file() {
+        let a = parse(&["--measure-search", "ord", "a.pdf"]).unwrap_or_default();
+        assert_eq!(a.measure_search.as_deref(), Some("ord"));
+        assert!(parse(&["--measure-search", "ord"]).is_err());
+        assert!(parse(&["--measure-search"]).is_err());
     }
 
     #[test]

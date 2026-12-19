@@ -10,6 +10,7 @@ publish = false
 mupdf = { workspace = true }
 # Raw bindings, already in the tree via `mupdf`. Used in mupdf_raw.rs only.
 mupdf-sys = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [lints]
 workspace = true

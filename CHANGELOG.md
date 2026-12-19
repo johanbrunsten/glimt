@@ -5,6 +5,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M3: sökning i hela dokumentet (Ctrl/Cmd+F) med träfflista, träffräknare, markering på sidan och "Hela ord". Träffar visas medan texten fortfarande läses in.
+- M3: sökningen hittar ligaturer, avstavade ord och å/ä/ö oavsett hur de är lagrade.
+- M3: `--measure-search`, och sökmått i `scripts/bench.py`.
 - M2: kontinuerlig scroll genom hela dokumentet, zoom 10–3200 %, "Anpassa bredd" och "Anpassa sida", sidnummer som går att redigera, rullningslister och kortkommandon.
 - M2: sidor renderas i rutor på flera trådar. Jobb som inte längre behövs avbryts, och en lågupplöst förhandsbild visas medan tunga sidor blir klara.
 - M2: benchmark-svit (`scripts/bench.py`, `--measure-scroll`) och större testkorpus.

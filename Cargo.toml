@@ -12,6 +12,8 @@ repository = "https://github.com/johanbrunsten/glimt"
 # Exact version: glimt-core/src/mupdf_raw.rs relies on its struct layouts.
 mupdf = { version = "=0.8.0", default-features = false, features = ["base14-fonts"] }
 mupdf-sys = { version = "=0.8.0", default-features = false }
+# NFKC for search, so that "ﬁ" matches "fi" (D-015).
+unicode-normalization = "0.1.26"
 eframe = { version = "0.38.1", default-features = false }
 
 [workspace.lints.clippy]
