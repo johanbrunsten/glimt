@@ -1,0 +1,10 @@
+[env]
+# Applies to rustc and to MuPDF's C build (clang reads it), so the binary
+# runs on macOS 12+. Verified with `otool -l` (LC_BUILD_VERSION minos).
+MACOSX_DEPLOYMENT_TARGET = "12.0"
+# Windows: force the static CRT in MuPDF's MSBuild projects too. cl.exe
+# appends _CL_ after the project's own /MD, so /MT wins. See decisions D-003.
+_CL_ = "/MT"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

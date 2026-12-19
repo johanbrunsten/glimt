@@ -1,0 +1,33 @@
+[package]
+name = "glimt-app"
+description = "Glimt, a fast PDF reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "glimt"
+path = "src/main.rs"
+
+[dependencies]
+glimt-core = { path = "../glimt-core" }
+# wgpu renderer without eframe's default wgpu feature set: we pick backends
+# ourselves (Metal on macOS, DX12 on Windows; no Vulkan/GL loaders).
+eframe = { workspace = true, features = ["wgpu_no_default_features", "clipboard"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal"] }
+# Blocks on wgpu futures in --probe-gpu (already in the tree via eframe).
+pollster = "1.0"
+# Own event loop so macOS Apple Events can be hooked before it starts.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSURL", "NSString"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[lints]
+workspace = true

@@ -1,0 +1,52 @@
+# cargo-deny configuration. Glimt is AGPL-3.0-or-later (inherited from
+# MuPDF), so every dependency must be compatible with the AGPL.
+
+[graph]
+# Only the platforms we ship.
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+all-features = false
+
+[advisories]
+# Fail on vulnerabilities and unsound crates; unmaintained only warns
+# when it affects a direct dependency.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "0BSD",
+    # mupdf/mupdf-sys declare the deprecated identifier "AGPL-3.0"; the
+    # MuPDF sources say "version 3 ... or (at your option) any later version".
+    "AGPL-3.0",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside this (unpublished) workspace are fine.
+allow-wildcard-paths = true
+# Glimt never talks to the network: keep HTTP stacks out of the tree.
+deny = [
+    { crate = "reqwest" },
+    { crate = "hyper" },
+    { crate = "ureq" },
+    { crate = "curl" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

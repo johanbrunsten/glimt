@@ -1,0 +1,129 @@
+//! GPU backend selection (decisions.md D-002).
+//!
+//! macOS: Metal only. Windows: DX12 only, preferring a hardware adapter and
+//! falling back to WARP (Microsoft's software rasterizer, always present on
+//! Windows 10/11, reported by wgpu as `DeviceType::Cpu`). No Vulkan or GL
+//! backends are compiled in, which keeps the binary smaller and avoids
+//! probing extra drivers at startup.
+
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use std::sync::Arc;
+
+/// Builds eframe's wgpu configuration. `force_software` selects the
+/// software adapter even when a GPU exists (for testing the fallback).
+pub fn configuration(force_software: bool) -> WgpuConfiguration {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends();
+    // Ignore WGPU_* env overrides of the power preference; a reader should
+    // not spin up a discrete GPU.
+    setup.power_preference = wgpu::PowerPreference::LowPower;
+    setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        select_adapter(adapters, surface, force_software)
+    }));
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
+}
+
+fn backends() -> wgpu::Backends {
+    if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else {
+        wgpu::Backends::PRIMARY
+    }
+}
+
+/// Lower rank = preferred. Integrated before discrete (lower power, faster
+/// to wake), software last.
+fn rank(device_type: wgpu::DeviceType, force_software: bool) -> u8 {
+    use wgpu::DeviceType as D;
+    let r = match device_type {
+        D::IntegratedGpu => 0,
+        D::DiscreteGpu => 1,
+        D::VirtualGpu => 2,
+        D::Other => 3,
+        D::Cpu => 4,
+    };
+    match (force_software, device_type) {
+        (true, D::Cpu) => 0,
+        (true, _) => r + 10,
+        _ => r,
+    }
+}
+
+fn select_adapter(
+    adapters: &[wgpu::Adapter],
+    surface: Option<&wgpu::Surface<'_>>,
+    force_software: bool,
+) -> Result<wgpu::Adapter, String> {
+    crate::phase("adapters_enumerated");
+    let mut usable: Vec<&wgpu::Adapter> = adapters
+        .iter()
+        .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+        .collect();
+    usable.sort_by_key(|a| rank(a.get_info().device_type, force_software));
+    for a in adapters {
+        let i = a.get_info();
+        eprintln!(
+            "glimt: adapter candidate: {} ({:?}, {:?})",
+            i.name, i.backend, i.device_type
+        );
+    }
+    usable.first().map(|a| (*a).clone()).ok_or_else(|| {
+        format!(
+            "no usable graphics adapter among {} candidates for backends {:?}",
+            adapters.len(),
+            backends()
+        )
+    })
+}
+
+/// `glimt --probe-gpu`: times wgpu initialisation without a window, to
+/// separate GPU setup cost from window creation in startup measurements.
+pub fn probe(force_software: bool) -> Result<String, String> {
+    let t0 = std::time::Instant::now();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: backends(),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let t_instance = t0.elapsed();
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends()));
+    let t_enum = t0.elapsed();
+    let adapter = select_adapter(&adapters, None, force_software)?;
+    let (_device, _queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("request_device failed: {e}"))?;
+    let t_device = t0.elapsed();
+    let info = adapter.get_info();
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    Ok(format!(
+        "gpu_probe adapter=\"{}\" backend={:?} type={:?} instance_ms={:.1} enumerate_ms={:.1} device_ms={:.1}",
+        info.name,
+        info.backend,
+        info.device_type,
+        ms(t_instance),
+        ms(t_enum),
+        ms(t_device)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank;
+    use wgpu::DeviceType as D;
+
+    #[test]
+    fn hardware_preferred_software_last() {
+        assert!(rank(D::IntegratedGpu, false) < rank(D::DiscreteGpu, false));
+        assert!(rank(D::DiscreteGpu, false) < rank(D::Cpu, false));
+    }
+
+    #[test]
+    fn force_software_puts_cpu_first() {
+        assert!(rank(D::Cpu, true) < rank(D::IntegratedGpu, true));
+        assert!(rank(D::Cpu, true) < rank(D::DiscreteGpu, true));
+    }
+}

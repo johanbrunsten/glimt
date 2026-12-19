@@ -1,0 +1,28 @@
+// Windows resources: icon, manifest (asInvoker, PerMonitorV2) and version.
+#include <winres.h>
+
+1 ICON "../../assets/icon/glimt.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "../../packaging/windows/glimt.exe.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     0,0,1,0
+PRODUCTVERSION  0,0,1,0
+FILEOS          0x40004
+FILETYPE        0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041D04B0"
+    BEGIN
+      VALUE "CompanyName",      "Glimt"
+      VALUE "FileDescription",  "Glimt PDF reader"
+      VALUE "ProductName",      "Glimt"
+      VALUE "OriginalFilename", "glimt.exe"
+      VALUE "LegalCopyright",   "AGPL-3.0-or-later"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x041D, 1200
+  END
+END

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Glimt icon: a page with an amber glint. Source of truth for the design;
+     scripts/make_icons.py renders the same geometry to PNG/ICO/ICNS. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect x="102.4" y="102.4" width="819.2" height="819.2" rx="184.3" fill="#2B2D31"/>
+  <!-- page with folded top-right corner -->
+  <path d="M342 225.3 H604.2 L706.6 327.7 V793.6 a25.6 25.6 0 0 1 -25.6 25.6 H342 a25.6 25.6 0 0 1 -25.6 -25.6 V250.9 a25.6 25.6 0 0 1 25.6 -25.6 Z" fill="#F3F1EC"/>
+  <path d="M604.2 225.3 V327.7 H706.6 Z" fill="#D4CFC4"/>
+  <g fill="#B4AFA5">
+    <rect x="378.9" y="481.3" width="266.2" height="22.5"/>
+    <rect x="378.9" y="553" width="266.2" height="22.5"/>
+    <rect x="378.9" y="624.6" width="266.2" height="22.5"/>
+    <rect x="378.9" y="696.3" width="194.6" height="22.5"/>
+  </g>
+  <!-- glints: astroid stars, |dx|^.5 + |dy|^.5 <= r^.5 -->
+  <path d="M696.3 143.4 Q696.3 307.2 860.2 307.2 Q696.3 307.2 696.3 471 Q696.3 307.2 532.5 307.2 Q696.3 307.2 696.3 143.4 Z" fill="#E8A33D"/>
+  <path d="M542.7 332.8 Q542.7 389.1 599 389.1 Q542.7 389.1 542.7 445.4 Q542.7 389.1 486.4 389.1 Q542.7 389.1 542.7 332.8 Z" fill="#E8A33D"/>
+</svg>

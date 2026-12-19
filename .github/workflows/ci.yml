@@ -1,0 +1,227 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Labels verified against GitHub's runner docs 2026-12-19; pinned
+          # instead of -latest so images change only when we decide.
+          - name: windows-x64
+            os: windows-2025
+          - name: macos-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: MSVC environment (dumpbin, msbuild)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Pick MSVC platform toolset for mupdf-sys
+        if: runner.os == 'Windows'
+        run: |
+          # mupdf-sys only knows VS2022 (v143) and otherwise falls back to
+          # v142. Derive the toolset from the installed Visual Studio.
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          major=$("$vswhere" -latest -property catalog_productLineVersion)
+          ver=$("$vswhere" -latest -property installationVersion)
+          echo "Visual Studio $major ($ver)"
+          case "${ver%%.*}" in
+            17) ts=v143 ;;
+            18) ts=v145 ;;
+            *) echo "::error::unknown Visual Studio version $ver"; exit 1 ;;
+          esac
+          echo "MUPDF_MSVC_PLATFORM_TOOLSET=$ts" >> "$GITHUB_ENV"
+          echo "toolset $ts"
+          # Git Bash puts its own /usr/bin/link (coreutils) first in PATH,
+          # shadowing MSVC's link.exe. Point cargo at the MSVC linker.
+          linker="${VCToolsInstallDir}bin\\Hostx64\\x64\\link.exe"
+          [ -f "$(cygpath -u "$linker")" ] || { echo "::error::MSVC linker not found at $linker"; exit 1; }
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> "$GITHUB_ENV"
+          echo "linker $linker"
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Locate binary
+        id: bin
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "path=target/release/glimt.exe" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=target/release/glimt" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Selftest (MuPDF linked and rendering)
+        run: |
+          # Windows release builds use the GUI subsystem; redirecting makes
+          # stdout visible.
+          "${{ steps.bin.outputs.path }}" --selftest > selftest.txt 2>&1 || { cat selftest.txt; exit 1; }
+          cat selftest.txt
+          grep -q "^selftest ok" selftest.txt
+
+      - name: Binary checks (Windows)
+        if: runner.os == 'Windows'
+        run: scripts/check-windows-binary.sh "${{ steps.bin.outputs.path }}"
+
+      - name: Binary checks (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          B="${{ steps.bin.outputs.path }}"
+          lipo -archs "$B"
+          minos=$(otool -l "$B" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "minos=$minos"
+          [ "$minos" = "12.0" ] || { echo "::error::minos is $minos, expected 12.0"; exit 1; }
+          if otool -L "$B" | tail -n +2 | grep -v -E '^\s*(/System/Library/|/usr/lib/)'; then
+            echo "::error::non-system dynamic library linked"; exit 1
+          fi
+
+      - name: GPU probe and window smoke test
+        run: |
+          B="${{ steps.bin.outputs.path }}"
+          "$B" --probe-gpu > probe.txt 2>&1 || true
+          cat probe.txt
+          # Opens a real window and exits after the first frame. On these
+          # runners Windows has no GPU, so this exercises the WARP fallback.
+          # GNU timeout is not on macOS runners; perl's alarm works everywhere.
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          for i in 1 2 3; do
+            to 120 "$B" --exit-after-first-frame > run.txt 2>&1 || { cat run.txt; exit 1; }
+            cat run.txt
+          done
+          grep -q "^first_frame_ms=" run.txt
+
+      - name: Size and timing summary
+        run: |
+          B="${{ steps.bin.outputs.path }}"
+          size=$(wc -c < "$B" | tr -d ' ')
+          {
+            echo "### ${{ matrix.name }}"
+            echo ""
+            echo "CI runner numbers are a regression signal only, not real-hardware results."
+            echo ""
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            echo "| Binary size | $size bytes ($(awk "BEGIN{printf \"%.2f\", $size/1048576}") MiB) |"
+            echo "| Selftest | $(cat selftest.txt | tr -d '\r') |"
+            echo "| GPU probe | $(grep gpu_probe probe.txt | tr -d '\r') |"
+            echo "| Phases (last run) | $(grep -E '^phase' run.txt | tr -d '\r' | tr '\n' ' ') |"
+            echo "| First frame (last run) | $(grep first_frame_ms run.txt | tr -d '\r') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt 31457280 ]; then
+            echo "::warning::binary is larger than 30 MiB ($size bytes)"
+          fi
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/release/glimt.exe dist/glimt-windows-x64.exe
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/package-macos.sh target/release/glimt dist
+
+      - name: Apple Events smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/smoke-macos-open.sh dist/Glimt.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glimt-${{ matrix.name }}
+          path: |
+            dist/glimt-windows-x64.exe
+            dist/Glimt-macos-arm64.zip
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deny, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" {f=1; next}
+            f && /^## \[/ {exit}
+            f {print}
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::no CHANGELOG.md section for $version"; exit 1
+          fi
+          cat notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" \
+            artifacts/glimt-windows-x64.exe \
+            artifacts/Glimt-macos-arm64.zip \
+            --title "Glimt $GITHUB_REF_NAME" \
+            --notes-file notes.md $prerelease
