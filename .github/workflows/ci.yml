@@ -79,6 +79,12 @@ jobs:
           esac
           echo "MUPDF_MSVC_PLATFORM_TOOLSET=$ts" >> "$GITHUB_ENV"
           echo "toolset $ts"
+          # Git Bash puts its own /usr/bin/link (coreutils) first in PATH,
+          # shadowing MSVC's link.exe. Point cargo at the MSVC linker.
+          linker="${VCToolsInstallDir}bin\\Hostx64\\x64\\link.exe"
+          [ -f "$(cygpath -u "$linker")" ] || { echo "::error::MSVC linker not found at $linker"; exit 1; }
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> "$GITHUB_ENV"
+          echo "linker $linker"
 
       - name: rustfmt
         run: cargo fmt --all --check
