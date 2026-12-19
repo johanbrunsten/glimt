@@ -1,15 +1,19 @@
 //! MuPDF implementation of the engine traits (statically linked via the
 //! `mupdf` crate, without JavaScript, HTML/EPUB, OCR or system fonts).
 
-use crate::engine::{EngineError, PageSize, PdfDocument, PdfEngine, RgbaImage, Source};
-use mupdf::{Colorspace, Matrix};
+use crate::cancel::CancelToken;
+use crate::engine::{
+    EngineError, PageSize, PdfDocument, PdfEngine, PixelRect, PreparedPage, RgbaImage, Source,
+};
+use crate::mupdf_raw as raw;
+use mupdf::{Device, DisplayList, Matrix};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-/// Largest side of a rendered page in pixels. Guards against absurd
-/// MediaBoxes or zoom levels allocating gigabytes.
-const MAX_RENDER_SIDE: f32 = 16_384.0;
+/// Largest area rendered in one piece (1 GB of pixels). Guards against
+/// absurd sizes; the viewer asks for far smaller tiles.
+const MAX_RENDER_PIXELS: u64 = 16_384 * 16_384;
 
 /// The MuPDF engine. Stateless; MuPDF's context is per thread inside the
 /// `mupdf` crate.
@@ -19,6 +23,15 @@ pub struct MuPdfEngine;
 /// An open MuPDF document. Not `Send`: keep it on the thread that opened it.
 pub struct MuPdfDocument {
     doc: mupdf::Document,
+}
+
+/// A page as a MuPDF display list: drawing operations with their fonts and
+/// (still compressed) images.
+pub struct MuPdfPage {
+    list: DisplayList,
+    size: PageSize,
+    /// Top left corner in page space; normally (0, 0).
+    origin: (f32, f32),
 }
 
 impl PdfEngine for MuPdfEngine {
@@ -108,17 +121,20 @@ impl MuPdfDocument {
     }
 }
 
-fn size_of(page: &mupdf::Page) -> Result<PageSize, EngineError> {
-    let b = page
-        .bounds()
-        .map_err(|e| EngineError::Render(e.to_string()))?;
-    Ok(PageSize {
-        width: b.x1 - b.x0,
-        height: b.y1 - b.y0,
-    })
+fn render_error(e: mupdf::Error) -> EngineError {
+    EngineError::Render(e.to_string())
+}
+
+fn size_of(bounds: &mupdf::Rect) -> PageSize {
+    PageSize {
+        width: bounds.x1 - bounds.x0,
+        height: bounds.y1 - bounds.y0,
+    }
 }
 
 impl PdfDocument for MuPdfDocument {
+    type Page = MuPdfPage;
+
     fn page_count(&self) -> Result<usize, EngineError> {
         let n = self
             .doc
@@ -128,59 +144,57 @@ impl PdfDocument for MuPdfDocument {
     }
 
     fn page_size(&self, index: usize) -> Result<PageSize, EngineError> {
-        size_of(&self.load_page(index)?)
+        let page = self.load_page(index)?;
+        Ok(size_of(&page.bounds().map_err(render_error)?))
     }
 
-    fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError> {
-        let render = |e: mupdf::Error| EngineError::Render(e.to_string());
+    fn prepare_page(&self, index: usize, cancel: &CancelToken) -> Result<MuPdfPage, EngineError> {
         let page = self.load_page(index)?;
-        let size = size_of(&page)?;
-        let longest = size.width.max(size.height) * scale;
-        if !scale.is_finite() || scale <= 0.0 || !longest.is_finite() {
-            return Err(EngineError::Render(format!("invalid scale {scale}")));
+        let bounds = page.bounds().map_err(render_error)?;
+        let size = size_of(&bounds);
+        if !(size.width > 0.0 && size.height > 0.0) {
+            return Err(EngineError::Render(format!("degenerate size {size:?}")));
         }
-        let scale = if longest > MAX_RENDER_SIDE {
-            scale * MAX_RENDER_SIDE / longest
-        } else {
-            scale
-        };
-
-        let pixmap = page
-            .to_pixmap(
-                &Matrix::new_scale(scale, scale),
-                &Colorspace::device_rgb(),
-                false,
-                true,
-            )
-            .map_err(render)?;
-        pixmap_to_rgba(&pixmap)
+        let mut list = DisplayList::new(bounds).map_err(render_error)?;
+        raw::with_cookie(cancel, |cookie| {
+            // A list device has nothing to close, so dropping it is safe
+            // (compare `mupdf_raw`).
+            let device = Device::from_display_list(&mut list).map_err(render_error)?;
+            page.run_with_cookie(&device, &Matrix::IDENTITY, cookie)
+                .map_err(render_error)
+        })?;
+        raw::limit_store();
+        Ok(MuPdfPage {
+            list,
+            size,
+            origin: (bounds.x0, bounds.y0),
+        })
     }
 }
 
-/// Converts a MuPDF RGB(A) pixmap with arbitrary stride to packed RGBA8.
-fn pixmap_to_rgba(pixmap: &mupdf::Pixmap) -> Result<RgbaImage, EngineError> {
-    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
-    let n = usize::from(pixmap.n());
-    let stride = usize::try_from(pixmap.stride())
-        .map_err(|_| EngineError::Render("negative pixmap stride".into()))?;
-    if n != 3 && n != 4 {
-        return Err(EngineError::Render(format!(
-            "unexpected component count {n}"
-        )));
+impl PreparedPage for MuPdfPage {
+    fn size(&self) -> PageSize {
+        self.size
     }
-    let samples = pixmap.samples();
-    let mut pixels = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let row = samples
-            .get(y * stride..y * stride + w * n)
-            .ok_or_else(|| EngineError::Render("pixmap shorter than expected".into()))?;
-        for px in row.chunks_exact(n) {
-            pixels.extend_from_slice(&[px[0], px[1], px[2], if n == 4 { px[3] } else { 255 }]);
+
+    fn render(
+        &self,
+        scale: f32,
+        area: PixelRect,
+        cancel: &CancelToken,
+    ) -> Result<RgbaImage, EngineError> {
+        let pixels = u64::from(area.width) * u64::from(area.height);
+        if !scale.is_finite() || scale <= 0.0 || pixels == 0 || pixels > MAX_RENDER_PIXELS {
+            return Err(EngineError::Render(format!(
+                "invalid scale {scale} or area {area:?}"
+            )));
         }
+        let (x, y) = self.origin;
+        let ctm = Matrix::new(scale, 0.0, 0.0, scale, -x * scale, -y * scale);
+        let image = raw::with_cookie(cancel, |cookie| {
+            raw::rasterize(&self.list, &ctm, area, cookie)
+        });
+        raw::limit_store();
+        image
     }
-    Ok(RgbaImage {
-        width: w as u32,
-        height: h as u32,
-        pixels,
-    })
 }

@@ -120,6 +120,8 @@ Inter 4.1 (OFL-1.1), statiska TTF-filer, två vikter (~830 kB totalt). Ingen var
 
 ## D-010 Tid till första sidan (2026-12-19)
 
+*Siffrorna gäller M1, där en enda bild av sidan ritades. Aktuella värden finns i D-013.*
+
 **Definition:** från att UI:t får sökvägen tills bildrutan med sidans textur har skickats till GPU:n, med appen redan igång. Mäts med `--measure-open N`. Upplösningen är en bildruta, eftersom visningen väntar på skärmens uppdatering (16,7 ms vid 60 Hz).
 
 **Mätt lokalt** (M1 Pro, release, fönster 1100×800 i 2x, load average cirka 4). "Utan cache" är fem nyskrivna kopior (`F_NOCACHE`), var och en öppnad en gång i en ny process. "Upprepat" är medianen i samma process, där filen ligger i diskcachen.
@@ -135,3 +137,41 @@ Inter 4.1 (OFL-1.1), statiska TTF-filer, två vikter (~830 kB totalt). Ingen var
 **Följd:** MuPDF:s vanliga filström räcker gott. Memory-mapping motiveras inte av siffrorna.
 
 **Minne:** högsta RSS 139 MB efter 1 öppning av 100 MB-filen, 145 MB efter 10 och 147 MB efter 100. Binärstorlek på macOS: 12,96 MB (12,68 MB i M0).
+
+## D-011 Trådmodell: en dokumenttråd och en rastreringspool, sidor i rutor (2026-12-19)
+
+**Spik.** Jämförde (a) en dokumentinstans per tråd med (b) en dokumenttråd som bygger `DisplayList` och en pool som rastrerar. M1 Pro, skala 3,5 (A4 = 2082×2947 px), sidor per sekund:
+
+| Fil | (a) 1 tråd | (b) 1 | (a) 4 | (b) 4 | (a) 8 | (b) 8 |
+|---|---|---|---|---|---|---|
+| text-1000 | 526 | 562 | 295 | 365 | 181 | 175 |
+| large-100mb | 387 | 426 | 475 | 426 | 298 | 320 |
+| scan | 13 | 13 | 49 | 48 | 83 | 88 |
+| vector (40 000 kurvor/sida), totaltid för 20 sidor | 26,0 s | 26,0 s | 7,3 s | 6,9 s | 5,2 s | 4,3 s |
+
+Tolkning av en sida tar 0,1–1,2 ms (33 ms för `vector`), rastrering 1,6–2,1 ms för textsidor, 80 ms för skannade och 1 290 ms för `vector`. Storleken på 1 000 sidor läses på 11 ms.
+
+**Beslut:** (b). Den är lika snabb, men filen öppnas, repareras och låses upp en gång i stället för en gång per tråd. En tolkad sida kan återanvändas vid ny zoom. Poolen har högst 4 trådar: lätta sidor blir långsammare av fler (troligen för att trådarna konkurrerar om MuPDF:s glyfcache; orsaken är inte profilerad) och minnet växer.
+
+**Rutor:** sidor delas i rutor om 1024×1024 px. En tung sida fördelas då på alla trådar, avbrott går fort och djup zoom kostar inte mer minne än det som syns. Ett test visar att rutorna tillsammans är pixelidentiska med hela sidan. Nackdel: en skannad sida tar 170 ms i 9 rutor på en tråd mot 80 ms hel.
+
+**Schemaläggning:** UI:t lämnar varje bildruta en prioriterad önskelista: förhandsbilder för synliga sidor, synliga rutor närmast mitten, rutor strax utanför fönstret, förhandsbilder för grannsidor. Jobb som fallit ur listan avbryts via MuPDF:s cookie.
+
+**Fallgrop (bekräftad med test):** `mupdf::Device` anropar vid `drop` `fz_close_device` utanför `fz_try`. Avbryts ett jobb med ett öppet klippområde kastar det anropet, och MuPDF avslutar då hela processen. Glimt ritar därför via egna FFI-anrop i `mupdf_raw.rs` som släpper ytan utan att stänga den. De läser pekaren ur cratens omslagstyper, så `mupdf` är låst till exakt 0.8.0, och tester vaktar antagandet.
+
+## D-012 Minne: 96 MB texturer, 64 MB MuPDF-cache (2026-12-19)
+
+`mupdf` skapar MuPDF:s cache med taket 256 MB och erbjuder inget sätt att ändra det. Efter varje jobb krymps den därför med `fz_shrink_store` till 64 MB. Den kan tillfälligt vara större medan ett jobb pågår.
+
+Texturcachen (LRU) får 96 MB. Det som syns kastas aldrig, även om det skulle gå över. Mätt med `--measure-scroll` på 100 MB-filen: topp för hela appens minnesavtryck 509–550 MB med 160 MB och 434–481 MB med 96 MB, utan mätbar skillnad i scroll eller hopp. Fönstret var 1100×800 punkter i 2x; större fönster är inte mätta.
+
+## D-013 Läsvyn (2026-12-19)
+
+- **Position** lagras som sida och avstånd in på sidan, inte som avstånd från början. Sidstorlekar läses i bakgrunden efter öppning, och när de blir kända flyttas inte texten. Avstånd räknas i `f64`.
+- **Zoom:** befintliga rutor sträcks direkt, och nya renderas när zoomen varit stilla i 80 ms.
+- **Anpassa bredd/sida** räknas på den aktuella sidan när läget väljs eller fönstret ändras, inte under scroll. Standard är "Anpassa bredd".
+- **100 %** är fysisk storlek enligt systemets konvention: 72 punkter per tum på macOS, 96 på Windows.
+- **Första visning:** dokumentet visas när första skärmen är skarp, eller efter 100 ms så snart en förhandsbild finns.
+- **Tröghet:** på styrplatta kommer den från macOS. Mushjul och tangenter glider mjukt men har ingen egen tröghet.
+
+**Mätt** (M1 Pro, 120 Hz-skärm, release). Första sida, median av 10: 33–85 ms för alla filer utom `vector` (300–337 ms, förhandsbilden). Hopp till slumpad sida tills den är skarp, median av 30: 17–42 ms för text och 100 MB-filen, 75 ms skannat, 317 ms `vector`. CPU per bildruta vid snabb scroll, p99: högst 8,7 ms. Bildfrekvensen var oftast 118–120 fps, men sjönk i vissa körningar till 47–62 fps för samma fil och program, i ett fall med 30 % bildrutor över 25 ms. Datorn gick då på batteri. CPU-tiden räckte för 60 fps i alla körningar, så orsaken tros vara strömhantering eller skärmens variabla frekvens. Det är inte bevisat och bör mätas om på nätström.

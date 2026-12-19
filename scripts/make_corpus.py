@@ -5,13 +5,15 @@
     scripts/make_corpus.py --fixtures  only the small files committed for
                                        `cargo test`
 
-Stdlib only and deterministic. M2 and M3 extend the corpus (heavy vector
-pages; ligatures and hyphenation for search).
+Stdlib only and deterministic. M3 extends the corpus with ligatures and
+hyphenation for search.
 """
 
 import hashlib
+import math
 import random
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -116,14 +118,17 @@ class Pdf:
         self.object(number, head + data + b"\nendstream")
         return number
 
-    def page(self, content, image=None):
-        contents = self.stream(content)
+    def page(self, content, image=None, size=A4, extra=b""):
+        self.page_with(self.stream(content), image, size, extra)
+
+    def page_with(self, contents, image=None, size=A4, extra=b""):
         xobject = b"/XObject << /Im %d 0 R >> " % image if image else b""
         number = self.allocate()
         self.object(
             number,
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources "
-            b"<< /Font << /F 3 0 R >> %s>> /Contents %d 0 R >>" % (*A4, xobject, contents),
+            b"<< /Font << /F 3 0 R >> %s>> /Contents %d 0 R %s>>"
+            % (*size, xobject, contents, extra),
         )
         self.pages.append(number)
 
@@ -184,6 +189,68 @@ def large_document(path, pages=200, side=418):
     pdf.close()
 
 
+def vector_document(path, pages=20, curves=40_000):
+    """Drawing-like pages: tens of thousands of separately stroked curves."""
+    rng = random.Random(4)
+    pdf = Pdf(path)
+    for n in range(1, pages + 1):
+        out = [b"0.3 w"]
+        for i in range(curves):
+            x, y = rng.uniform(30, 560), rng.uniform(30, 800)
+            a, r = rng.uniform(0, math.tau), rng.uniform(3, 40)
+            dx, dy = r * math.cos(a), r * math.sin(a)
+            if i % 50 == 0:
+                out.append(b"%.2f %.2f %.2f RG" % (rng.random(), rng.random(), rng.random()))
+            out.append(
+                b"%.1f %.1f m %.1f %.1f %.1f %.1f %.1f %.1f c S"
+                % (x, y, x + dx, y, x, y + dy, x + dx, y + dy)
+            )
+        out.append(b"BT /F 14 Tf 60 815 Td (Sida %d) Tj ET" % n)
+        data = zlib.compress(b"\n".join(out), 6)
+        contents = pdf.stream(data, b"/Filter /FlateDecode ")
+        pdf.page_with(contents)
+    pdf.close()
+
+
+def scan_document(path, pages=40, width=2480, height=3508):
+    """Scan-like pages: one 300 dpi RGB image each, 26 MB when decoded."""
+    rng = random.Random(5)
+    pdf = Pdf(path)
+    blank = b"\xfa\xf8\xf2" * width
+    for n in range(1, pages + 1):
+        rows, row = [], None
+        for y in range(height):
+            if y % 60 < 28 and 200 < y < height - 200:
+                if row is None or y % 4 == 0:
+                    ink = b"".join(
+                        rng.choice((b"\x20\x20\x28", b"\xfa\xf8\xf2")) * 8
+                        for _ in range((width - 400) // 8)
+                    )
+                    row = blank[:600] + ink + blank[:600]
+                rows.append(row)
+            else:
+                rows.append(blank)
+        image = pdf.stream(
+            zlib.compress(b"".join(rows), 3),
+            b"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace "
+            b"/DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode " % (width, height),
+        )
+        pdf.page(b"q 595 0 0 842 0 0 cm /Im Do Q\n", image)
+    pdf.close()
+
+
+def mixed_document(path, pages=300):
+    """Page sizes and rotations that differ, for layout and scrolling."""
+    rng = random.Random(6)
+    sizes = (A4, A4, A4, (842, 595), (1191, 842), (420, 595), (2384, 1684))
+    pdf = Pdf(path)
+    for n in range(1, pages + 1):
+        size = A4 if n == 1 else rng.choice(sizes)
+        rotate = b"/Rotate 90 " if n > 1 and rng.random() < 0.1 else b""
+        pdf.page(text_page(rng, n, lines=25), size=size, extra=rotate)
+    pdf.close()
+
+
 def without_xref(source, dest):
     """Drop the xref table, so the reader must scan the file to repair it."""
     data = source.read_bytes()
@@ -219,6 +286,9 @@ def main():
     text_document(CORPUS / "text-1000.pdf", 1000)
     text_document(CORPUS / "encrypted.pdf", 20, Encryption(b"glimt"))
     large_document(CORPUS / "large-100mb.pdf")
+    vector_document(CORPUS / "vector.pdf")
+    scan_document(CORPUS / "scan.pdf")
+    mixed_document(CORPUS / "mixed.pdf")
     without_xref(CORPUS / "large-100mb.pdf", CORPUS / "large-100mb-no-xref.pdf")
     without_page_tree(CORPUS / "text-1000.pdf", CORPUS / "text-1000-no-tree.pdf")
     damaged_objects(CORPUS / "text-1000.pdf", CORPUS / "text-1000-damaged.pdf")

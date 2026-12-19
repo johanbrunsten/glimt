@@ -2,10 +2,11 @@
 //! these traits, so MuPDF can be swapped for another engine (e.g. PDFium)
 //! without touching the UI.
 //!
-//! Deliberately minimal until the threading spike (M2) shows what the
-//! MuPDF types allow. Note: implementations are *not* required to be
-//! `Send`; MuPDF's `Document` is not (see `tests/thread_safety.rs`).
+//! A document is *not* required to be `Send` (MuPDF's is not, see
+//! `tests/thread_safety.rs`); it lives on one thread. That thread prepares
+//! pages, and a prepared page can be rasterised on any thread (D-011).
 
+use crate::cancel::CancelToken;
 use std::fmt;
 use std::path::Path;
 
@@ -26,12 +27,38 @@ pub struct PageSize {
 }
 
 impl PageSize {
+    pub const A4: Self = Self {
+        width: 595.0,
+        height: 842.0,
+    };
+
     /// The largest scale at which the page fits in a `width` x `height`
     /// pixel box, or `None` for degenerate sizes.
     pub fn fit_scale(self, width: u32, height: u32) -> Option<f32> {
         let scale = (width as f32 / self.width).min(height as f32 / self.height);
         (scale.is_finite() && scale > 0.0).then_some(scale)
     }
+
+    /// The whole page in pixels at `scale`.
+    pub fn pixels(self, scale: f32) -> PixelRect {
+        // Coordinates stay exact in the f32 arithmetic of the engine.
+        let px = |points: f32| (points * scale).round().clamp(1.0, 8_388_608.0) as u32;
+        PixelRect {
+            x: 0,
+            y: 0,
+            width: px(self.width),
+            height: px(self.height),
+        }
+    }
+}
+
+/// A part of a page, in pixels at some scale, from the top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// A rendered page: tightly packed, non-premultiplied RGBA8, row-major.
@@ -84,6 +111,8 @@ pub enum EngineError {
     PageOutOfRange { index: usize, count: usize },
     /// Rendering failed.
     Render(String),
+    /// The job was cancelled before it finished.
+    Cancelled,
 }
 
 impl fmt::Display for EngineError {
@@ -101,6 +130,7 @@ impl fmt::Display for EngineError {
                 write!(f, "page {index} out of range (document has {count})")
             }
             Self::Render(m) => write!(f, "render failed: {m}"),
+            Self::Cancelled => write!(f, "cancelled"),
         }
     }
 }
@@ -124,12 +154,36 @@ pub trait PdfEngine {
 
 /// An open document.
 pub trait PdfDocument {
+    type Page: PreparedPage;
+
     /// Number of pages.
     fn page_count(&self) -> Result<usize, EngineError>;
 
     /// Size of page `index` in points (1/72 inch), with rotation applied.
     fn page_size(&self, index: usize) -> Result<PageSize, EngineError>;
 
-    /// Renders page `index` (0-based) at `scale` (1.0 = 72 dpi).
-    fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError>;
+    /// Interprets page `index` (0-based) so that it can be rasterised.
+    fn prepare_page(&self, index: usize, cancel: &CancelToken) -> Result<Self::Page, EngineError>;
+
+    /// Renders all of page `index` at `scale` (1.0 = 72 dpi).
+    fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError> {
+        let cancel = CancelToken::default();
+        let page = self.prepare_page(index, &cancel)?;
+        page.render(scale, page.size().pixels(scale), &cancel)
+    }
+}
+
+/// An interpreted page, independent of the document's thread.
+pub trait PreparedPage: Send + Sync + 'static {
+    /// Size in points, with rotation applied.
+    fn size(&self) -> PageSize;
+
+    /// Rasterises `area` of the page at `scale`. Adjacent areas join
+    /// without seams.
+    fn render(
+        &self,
+        scale: f32,
+        area: PixelRect,
+        cancel: &CancelToken,
+    ) -> Result<RgbaImage, EngineError>;
 }

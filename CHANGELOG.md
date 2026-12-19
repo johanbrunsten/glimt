@@ -5,6 +5,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M2: kontinuerlig scroll genom hela dokumentet, zoom 10–3200 %, "Anpassa bredd" och "Anpassa sida", sidnummer som går att redigera, rullningslister och kortkommandon.
+- M2: sidor renderas i rutor på flera trådar. Jobb som inte längre behövs avbryts, och en lågupplöst förhandsbild visas medan tunga sidor blir klara.
+- M2: benchmark-svit (`scripts/bench.py`, `--measure-scroll`) och större testkorpus.
 - M1: öppna PDF via fildialog (Ctrl/Cmd+O), dra-och-släpp, argument och "Öppna med" på macOS. Första sidan visas anpassad till fönstret.
 - M1: lösenordsskyddade filer, och tydliga felmeddelanden för filer som saknas, är tomma, skadade, oläsbara eller inte är PDF.
 - M1: `--measure-open` och skript för syntetiska testfiler.

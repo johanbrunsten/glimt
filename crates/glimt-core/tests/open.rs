@@ -5,13 +5,11 @@
 
 use glimt_core::selftest::SELFTEST_PDF;
 use glimt_core::{
-    DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PdfDocument, PdfEngine, RgbaImage,
-    Source,
+    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PdfDocument, PdfEngine,
+    PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-const FIT: (u32, u32) = (596, 2000);
 
 /// A directory removed at the end of the test.
 struct TempDir(PathBuf);
@@ -38,13 +36,30 @@ impl Drop for TempDir {
 
 fn worker(path: &Path) -> DocumentWorker {
     let w = DocumentWorker::spawn(MuPdfEngine, path.to_path_buf(), || {}).unwrap();
-    w.render_fit(0, FIT);
+    // The selftest page (298 x 420 pt) at twice its size.
+    w.want(vec![job(0, 2.0, 596, 840)]);
     w
 }
 
+fn job(page: usize, scale: f32, width: u32, height: u32) -> RenderJob {
+    let area = PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    RenderJob::new(page, scale, area)
+}
+
+/// The next event other than page sizes.
 fn next(w: &DocumentWorker) -> Event {
-    w.wait_event(Duration::from_secs(30))
-        .expect("worker sent no event")
+    loop {
+        match w.wait_event(Duration::from_secs(30)) {
+            Some(Event::Sizes { .. }) => {}
+            Some(event) => return event,
+            None => panic!("worker sent no event"),
+        }
+    }
 }
 
 fn open_error(path: &Path) -> EngineError {
@@ -63,12 +78,11 @@ fn opens_and_renders_first_page_from_non_ascii_path() {
     let dir = TempDir::new("åäö mapp");
     let w = worker(&dir.file("Årsrapport för Öland 日本.pdf", SELFTEST_PDF));
     assert!(matches!(next(&w), Event::Opened { page_count: 1, .. }));
-    let Event::Rendered(page) = next(&w) else {
+    let Event::Rendered { image, .. } = next(&w) else {
         panic!("not rendered")
     };
-    // 298x420 pt in a 596 px wide box: exactly twice the size.
-    assert_eq!((page.image.width, page.image.height), (596, 840));
-    let amber = page.image.pixel(100, 180).unwrap();
+    assert_eq!((image.width, image.height), (596, 840));
+    let amber = image.pixel(100, 180).unwrap();
     assert!(amber[0] > 200 && amber[2] < 80, "{amber:?}");
 }
 
@@ -116,10 +130,10 @@ fn password_wrong_then_right() {
     assert!(matches!(next(&w), Event::Opened { page_count: 1, .. }));
     // The render requested before the password was known still happens, and
     // the decrypted page has text on it.
-    let Event::Rendered(page) = next(&w) else {
+    let Event::Rendered { image, .. } = next(&w) else {
         panic!("not rendered")
     };
-    let dark = page.image.pixels.chunks(4).filter(|p| p[0] < 100).count();
+    let dark = image.pixels.chunks(4).filter(|p| p[0] < 100).count();
     assert!(dark > 1000, "only {dark} dark pixels");
 }
 
@@ -155,17 +169,27 @@ impl PdfEngine for PanickingEngine {
 }
 
 impl PdfDocument for PanickingDocument {
+    type Page = PanickingPage;
     fn page_count(&self) -> Result<usize, EngineError> {
-        Ok(2)
+        Ok(3)
     }
     fn page_size(&self, _: usize) -> Result<PageSize, EngineError> {
-        Ok(PageSize {
-            width: 1.0,
-            height: 1.0,
-        })
+        panic!("no size")
     }
-    fn render_page(&self, index: usize, _: f32) -> Result<RgbaImage, EngineError> {
+    fn prepare_page(&self, index: usize, _: &CancelToken) -> Result<PanickingPage, EngineError> {
         assert!(index != 0, "bad page");
+        Ok(PanickingPage(index))
+    }
+}
+
+struct PanickingPage(usize);
+
+impl PreparedPage for PanickingPage {
+    fn size(&self) -> PageSize {
+        PageSize::A4
+    }
+    fn render(&self, _: f32, _: PixelRect, _: &CancelToken) -> Result<RgbaImage, EngineError> {
+        assert!(self.0 != 1, "bad drawing");
         Ok(RgbaImage {
             width: 1,
             height: 1,
@@ -175,20 +199,22 @@ impl PdfDocument for PanickingDocument {
 }
 
 #[test]
-fn panics_cost_one_job_only() {
+fn panics_cost_one_page_only() {
     let w = DocumentWorker::spawn(PanickingEngine, "open".into(), || {}).unwrap();
     assert!(matches!(next(&w), Event::Failed(EngineError::Panicked(m)) if m == "boom"));
 
     let w = DocumentWorker::spawn(PanickingEngine, "page".into(), || {}).unwrap();
-    assert!(matches!(next(&w), Event::Opened { page_count: 2, .. }));
-    w.render_fit(0, (10, 10));
     assert!(matches!(
         next(&w),
-        Event::PageFailed {
-            page: 0,
-            error: EngineError::Panicked(_)
-        }
+        Event::Opened { page_count: 3, first_size, .. } if first_size == PageSize::A4
     ));
-    w.render_fit(1, (10, 10));
-    assert!(matches!(next(&w), Event::Rendered(_)));
+    for bad in [0, 1] {
+        w.want(vec![job(bad, 1.0, 10, 10)]);
+        assert!(matches!(
+            next(&w),
+            Event::PageFailed { page, error: EngineError::Panicked(_) } if page == bad
+        ));
+    }
+    w.want(vec![job(2, 1.0, 10, 10)]);
+    assert!(matches!(next(&w), Event::Rendered { .. }));
 }

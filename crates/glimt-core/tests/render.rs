@@ -1,0 +1,256 @@
+//! Tiles, cancellation and scheduling.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use glimt_core::selftest::SELFTEST_PDF;
+use glimt_core::{
+    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PdfDocument, PdfEngine,
+    PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+fn rect(x: u32, y: u32, width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// A one-page PDF with the given content stream.
+fn pdf(content: &str) -> Vec<u8> {
+    // No xref table: MuPDF rebuilds it.
+    format!(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] \
+         /Contents 4 0 R >>\nendobj\n\
+         4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n\
+         trailer\n<< /Root 1 0 R >>\n",
+        content.len()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn tiles_join_into_exactly_the_whole_page() {
+    let doc = MuPdfEngine.open(Source::Bytes(SELFTEST_PDF), None).unwrap();
+    let cancel = CancelToken::default();
+    let page = doc.prepare_page(0, &cancel).unwrap();
+    let scale = 2.37;
+    let all = page.size().pixels(scale);
+    let whole = page.render(scale, all, &cancel).unwrap();
+    assert_eq!((whole.width, whole.height), (all.width, all.height));
+
+    const SIDE: u32 = 256;
+    for y in (0..all.height).step_by(SIDE as usize) {
+        for x in (0..all.width).step_by(SIDE as usize) {
+            let area = rect(x, y, SIDE.min(all.width - x), SIDE.min(all.height - y));
+            let tile = page.render(scale, area, &cancel).unwrap();
+            for ty in 0..area.height {
+                for tx in 0..area.width {
+                    assert_eq!(
+                        tile.pixel(tx, ty),
+                        whole.pixel(x + tx, y + ty),
+                        "({}, {})",
+                        x + tx,
+                        y + ty
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Cancels at many points of a page drawn inside nested clips. Cancelling
+/// with a clip open used to be able to end the process; see `mupdf_raw`.
+#[test]
+fn cancelling_inside_clips_is_harmless() {
+    let mut content = String::from("q 10 10 380 380 re W n q 20 20 m 380 20 l 200 380 l h W n\n");
+    for i in 0..1_000 {
+        let (x, y) = (i % 350, (i * 7) % 350);
+        content += &format!("{x} {y} m {} {} {} {y} {y} {x} c S\n", y + 50, x, x + 40);
+    }
+    content += "Q Q\n";
+    let data = pdf(&content);
+    let doc = MuPdfEngine.open(Source::Bytes(&data), None).unwrap();
+    let page = doc.prepare_page(0, &CancelToken::default()).unwrap();
+    let area = page.size().pixels(3.0);
+
+    let t = Instant::now();
+    page.render(3.0, area, &CancelToken::default()).unwrap();
+    let full = t.elapsed();
+
+    let mut cancelled = 0;
+    for step in 0..20 {
+        let cancel = CancelToken::default();
+        let result = std::thread::scope(|s| {
+            let job = s.spawn(|| page.render(3.0, area, &cancel));
+            std::thread::sleep(full * step / 20);
+            cancel.cancel();
+            job.join().unwrap()
+        });
+        match result {
+            Err(EngineError::Cancelled) => cancelled += 1,
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert!(cancelled > 10, "only {cancelled} of 20 were cancelled");
+
+    // Cancelled before it starts, when interpreting as well.
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    assert!(matches!(
+        doc.prepare_page(0, &cancel),
+        Err(EngineError::Cancelled)
+    ));
+}
+
+#[test]
+fn clips_left_open_by_the_page_are_harmless() {
+    let data = pdf("q 10 10 380 380 re W n q 20 20 300 300 re W n 1 0 0 rg 0 0 400 400 re f");
+    let doc = MuPdfEngine.open(Source::Bytes(&data), None).unwrap();
+    let image = doc.render_page(0, 1.0).unwrap();
+    assert_eq!(image.pixel(200, 200), Some([255, 0, 0, 255]));
+    assert_eq!(image.pixel(5, 5), Some([255, 255, 255, 255]));
+}
+
+/// An engine whose pages take as long to render as the test decides.
+#[derive(Clone, Default)]
+struct SlowEngine(Arc<Slow>);
+
+#[derive(Default)]
+struct Slow {
+    open_gate: Mutex<bool>,
+    changed: Condvar,
+    cancelled: AtomicUsize,
+    finished: AtomicUsize,
+    prepared: AtomicUsize,
+}
+
+struct SlowDocument(Arc<Slow>);
+struct SlowPage(Arc<Slow>);
+
+impl PdfEngine for SlowEngine {
+    type Document = SlowDocument;
+    fn open(&self, _: Source<'_>, _: Option<&str>) -> Result<SlowDocument, EngineError> {
+        Ok(SlowDocument(self.0.clone()))
+    }
+}
+
+impl PdfDocument for SlowDocument {
+    type Page = SlowPage;
+    fn page_count(&self) -> Result<usize, EngineError> {
+        Ok(100)
+    }
+    fn page_size(&self, _: usize) -> Result<PageSize, EngineError> {
+        Ok(PageSize::A4)
+    }
+    fn prepare_page(&self, _: usize, _: &CancelToken) -> Result<SlowPage, EngineError> {
+        self.0.prepared.fetch_add(1, Ordering::SeqCst);
+        Ok(SlowPage(self.0.clone()))
+    }
+}
+
+impl PreparedPage for SlowPage {
+    fn size(&self) -> PageSize {
+        PageSize::A4
+    }
+    fn render(&self, _: f32, _: PixelRect, c: &CancelToken) -> Result<RgbaImage, EngineError> {
+        let mut open = self.0.open_gate.lock().unwrap();
+        while !*open {
+            if c.is_cancelled() {
+                self.0.cancelled.fetch_add(1, Ordering::SeqCst);
+                return Err(EngineError::Cancelled);
+            }
+            let wait = Duration::from_millis(1);
+            open = self.0.changed.wait_timeout(open, wait).unwrap().0;
+        }
+        self.0.finished.fetch_add(1, Ordering::SeqCst);
+        Ok(RgbaImage {
+            width: 1,
+            height: 1,
+            pixels: vec![255; 4],
+        })
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn rendered(w: &DocumentWorker) -> RenderJob {
+    loop {
+        match w.wait_event(Duration::from_secs(30)) {
+            Some(Event::Rendered { job, .. }) => return job,
+            Some(Event::Opened { .. } | Event::Sizes { .. }) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn unwanted_jobs_are_cancelled_and_nothing_is_done_twice() {
+    let engine = SlowEngine::default();
+    let slow = engine.0.clone();
+    let w = DocumentWorker::spawn(engine, "x".into(), || {}).unwrap();
+    let job = |page| RenderJob::new(page, 1.0, rect(0, 0, 10, 10));
+
+    // Scroll past page 1 while it is being rendered.
+    w.want(vec![job(1)]);
+    until("page 1 prepared", || {
+        slow.prepared.load(Ordering::SeqCst) == 1
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    w.want(vec![job(2)]);
+    until("page 1 cancelled", || {
+        slow.cancelled.load(Ordering::SeqCst) == 1
+    });
+
+    // Repeating the wish, as the UI does every frame, changes nothing.
+    for _ in 0..50 {
+        w.want(vec![job(2)]);
+    }
+    *slow.open_gate.lock().unwrap() = true;
+    slow.changed.notify_all();
+    until("page 2 finished", || {
+        slow.finished.load(Ordering::SeqCst) == 1
+    });
+    // Done but not received yet: still not repeated.
+    for _ in 0..50 {
+        w.want(vec![job(2)]);
+    }
+    assert_eq!(rendered(&w), job(2));
+    assert_eq!(slow.finished.load(Ordering::SeqCst), 1);
+
+    // Received, then wanted again (evicted by the UI): done again, from the
+    // page that is still prepared.
+    w.want(vec![job(2)]);
+    assert_eq!(rendered(&w), job(2));
+    assert_eq!(slow.prepared.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn reports_every_page_size() {
+    let w = DocumentWorker::spawn(SlowEngine::default(), "x".into(), || {}).unwrap();
+    let mut known = 1;
+    while known < 100 {
+        match w.wait_event(Duration::from_secs(30)) {
+            Some(Event::Sizes { first, sizes }) => {
+                assert_eq!(first, known);
+                known += sizes.len();
+            }
+            Some(Event::Opened { page_count, .. }) => assert_eq!(page_count, 100),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(known, 100);
+}

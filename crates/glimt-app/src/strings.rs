@@ -21,8 +21,25 @@ pub fn empty_hint(shortcut: &str) -> String {
     format!("Släpp en PDF här eller öppna en med {shortcut}.")
 }
 
-pub fn page_of(page: usize, count: usize) -> String {
-    format!("Sida {page} av {count}")
+pub const PAGE: &str = "Sida";
+pub const PAGE_HINT: &str = "Gå till sida";
+pub const ZOOM_IN: &str = "Zooma in";
+pub const ZOOM_OUT: &str = "Zooma ut";
+pub const ZOOM_ACTUAL: &str = "Verklig storlek";
+pub const FIT_WIDTH: &str = "Anpassa bredd";
+pub const FIT_PAGE: &str = "Anpassa sida";
+
+pub fn of_pages(count: usize) -> String {
+    format!("av {count}")
+}
+
+pub fn percent(zoom: f64) -> String {
+    format!("{:.0} %", zoom * 100.0)
+}
+
+/// A tooltip with its keyboard shortcut.
+pub fn with_shortcut(text: &str, shortcut: &str) -> String {
+    format!("{text} ({shortcut})")
 }
 
 pub fn window_title(file: &str) -> String {
@@ -41,9 +58,10 @@ pub fn open_error(error: &EngineError) -> &'static str {
         EngineError::Empty => "Filen är tom.",
         EngineError::NotPdf => "Filen är inte en PDF.",
         EngineError::NeedsPassword | EngineError::WrongPassword => "Filen är lösenordsskyddad.",
-        EngineError::Open(_) | EngineError::PageOutOfRange { .. } | EngineError::Render(_) => {
-            "Filen är skadad och går inte att läsa."
-        }
+        EngineError::Open(_)
+        | EngineError::PageOutOfRange { .. }
+        | EngineError::Render(_)
+        | EngineError::Cancelled => "Filen är skadad och går inte att läsa.",
         EngineError::Panicked(_) => "Ett internt fel uppstod när filen skulle läsas.",
     }
 }
