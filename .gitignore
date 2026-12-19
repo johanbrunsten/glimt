@@ -1,0 +1,7 @@
+/target
+/dist
+# Synthetic test corpus is generated (scripts), never committed.
+/bench/corpus/
+# Your own PDFs for local benchmarking.
+/bench/local/
+.DS_Store

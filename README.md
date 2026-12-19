@@ -1,0 +1,83 @@
+# Glimt
+
+En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
+
+> **Status: M0 (byggkedja).** Glimt öppnar ett tomt fönster men visar ännu inga PDF-filer. Se [milstolparna](#milstolpar).
+
+Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
+
+## Ladda ner
+
+Under [Releases](../../releases):
+
+- **Windows 10/11 (x64):** `glimt-windows-x64.exe`, en enda fil som inte behöver installeras eller adminrättigheter.
+- **macOS 12+ (Apple Silicon):** `Glimt-macos-arm64.zip`. Packa upp och flytta `Glimt.app` dit du vill ha den. Intel-Macar stöds inte.
+
+### Filerna är inte signerade
+
+Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet varnar första gången.
+
+- **Windows (SmartScreen):** klicka **Mer info**, sedan **Kör ändå**.
+- **macOS (Gatekeeper):** försök öppna appen en gång. Gå sedan till **Systeminställningar → Integritet och säkerhet** och klicka **Öppna ändå**. Du kan också ta bort karantänmarkeringen i Terminal:
+  ```sh
+  xattr -dr com.apple.quarantine /sökväg/till/Glimt.app
+  ```
+  Appen är ad hoc-signerad (krävs på Apple Silicon) men inte notariserad.
+
+### Göra Glimt till standardprogram för PDF
+
+- **Windows:** Glimt ändrar aldrig registret och skapar ingen filassociation. Högerklicka på en PDF och välj **Öppna med → Välj en annan app**, sedan **Fler appar → Leta efter en annan app på den här datorn**. Välj `glimt.exe` och kryssa i **Använd alltid den här appen**. Flyttar du `glimt.exe` senare måste du göra om detta.
+- **macOS:** markera en PDF i Finder och tryck **Cmd+I**. Under **Öppna med** väljer du Glimt och klickar **Ändra alla…**.
+
+## Integritet och säkerhet
+
+- Glimt gör **aldrig** några nätverksanrop: ingen telemetri och ingen uppdateringskontroll.
+- JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor.
+- Glimt skriver bara till en liten inställningsfil i din användarprofil (från version 0.1).
+
+## Kända begränsningar
+
+- **Ingen OCR.** Skannade dokument visas, men det går inte att söka i dem.
+- **Kinesiska, japanska och koreanska tecken** visas som rutor om typsnittet inte är inbäddat i PDF-filen. Glimt skickar inte med CJK-typsnitt, eftersom de skulle nästan tredubbla filstorleken (35 MB i stället för 13 MB).
+- **Skärmläsarstöd** är begränsat. egui har bara delvis stöd via AccessKit.
+- **Tecken med fristående diakriter:** sökningen normaliserar Unicode (NFKC). Ett "å" som PDF-filen ritat som ett "a" plus en separat ring hittas därför inte som "å".
+- **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
+- Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
+
+## Bygga själv
+
+Kräver Rust (stable), en C-kompilator och libclang:
+
+- **macOS:** Xcode Command Line Tools.
+- **Windows:** Visual Studio 2022 eller senare med C++-verktyg och LLVM/clang (för bindgen).
+
+```sh
+cargo build --release
+./target/release/glimt --selftest     # renderar en inbäddad test-PDF
+scripts/package-macos.sh              # macOS: dist/Glimt.app + zip
+```
+
+Mät kallstart på din egen Mac (stäng tunga appar först):
+
+```sh
+scripts/measure-startup-macos.sh dist/Glimt.app 15
+```
+
+### Kommandoradsflaggor
+
+| Flagga | Betydelse |
+|---|---|
+| `--selftest` | Rendera en inbäddad PDF och kontrollera resultatet |
+| `--probe-gpu` | Mät wgpu-initiering utan fönster |
+| `--exit-after-first-frame` | Avsluta efter första bildrutan (mätning) |
+| `--software` | Tvinga programvarurendering (WARP på Windows) |
+
+På Windows skriver `glimt.exe` bara text om utdata omdirigeras, till exempel `glimt.exe --selftest > ut.txt`.
+
+## Milstolpar
+
+M0 skelett och CI · M1 öppna och rendera · M2 läsmotor · M3 sökning · M4 flikar, sidopanel och markering · M5 teman och tillstånd · M6 härdning och release 0.1.0. Designbeslut loggas i [`docs/decisions.md`](docs/decisions.md).
+
+## Licens
+
+[GNU AGPL-3.0-or-later](LICENSE), eftersom Glimt bygger på [MuPDF](https://mupdf.com) (AGPL). Typsnittet [Inter](https://rsms.me/inter/) är licensierat under SIL Open Font License 1.1 ([`assets/fonts/Inter-LICENSE.txt`](assets/fonts/Inter-LICENSE.txt)).

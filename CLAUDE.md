@@ -1,0 +1,38 @@
+# Glimt – projektregler
+
+Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Personligt verktyg, öppet på GitHub, AGPL-3.0-or-later.
+
+## Stack
+- Rust stable, workspace: `crates/glimt-core` (motor-trait, MuPDF, senare index/sök) och `crates/glimt-app` (eframe/egui + wgpu, binären `glimt`).
+- MuPDF via `mupdf`-craten, statiskt länkad, endast `base14-fonts` (inga CJK/Noto, ingen JS/HTML/EPUB/OCR). Allt bakom `PdfEngine`/`PdfDocument` i `glimt-core/src/engine.rs`.
+- wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
+- Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).
+
+## Principer
+- Prestanda och stabilitet först. UI-tråden blockeras aldrig; tungt arbete körs i bakgrundstrådar.
+- Läs aldrig hela dokumentet i förväg. MuPDF:s filström är standard; memory-mapping bara om mätning motiverar det.
+- Inga `unwrap`/`expect` i filhanteringsvägen (clippy-varning, `-D warnings` i CI). Sidjobb körs i `catch_unwind`; `panic = "unwind"` i release.
+- Inga nätverksanrop. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
+- Skriv inget till disk utom config-filen (från M5). eframes persistens är avstängd.
+- Fråga innan ett beroende av betydelse läggs till (storlek, licens, byggkomplexitet). Kör `cargo deny check`.
+- Varje större val loggas i `docs/decisions.md`.
+
+## Bygg inte (v1)
+Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, sökning över flikar, regex-sökning, uppslagsvy, egen titelrad, filassociation/registerändringar på Windows.
+
+## Kvalitetsgrindar (CI, varje push/PR)
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS).
+
+## Sanning om status
+- Påstå aldrig att något fungerar utan att det har körts. Skilj på **byggt**, **testat** och **mätt**.
+- Inga prestandapåståenden utan mätning. CI-siffror är bara regressionsindikatorer; riktiga värden mäts på riktig hårdvara.
+- Säg uttryckligen vad som inte kunde verifieras (t.ex. Windows lokalt, RDP) och hur det verifieras.
+
+## Arbetssätt
+- En gren per milstolpe (`m0-skeleton-ci`, …). Stanna och rapportera efter varje milstolpe.
+- Inga force-pushar, inga hemligheter i repot.
+- Kortkommandon: macOS Ctrl+Tab / Cmd+Shift+]/[ (flikar), Cmd+G / Cmd+Shift+G (nästa/föregående träff), Cmd+Option+G (gå till sida). Windows: Ctrl+Tab, Ctrl+G (gå till sida), F3/Shift+F3 och Enter/Shift+Enter (träffar).
+
+## Plattformsdetaljer
+- Windows: `+crt-static` och `_CL_=/MT` (`.cargo/config.toml`), manifest `asInvoker` + PerMonitorV2 via `glimt.rc`/`embed-resource`.
+- macOS: `MACOSX_DEPLOYMENT_TARGET=12.0` (gäller även MuPDF:s C-bygge). Paketering: `scripts/package-macos.sh`, ad hoc-signering med `codesign --force --sign -` (utan `--deep`; en enda körbar fil), zip med `ditto -c -k --keepParent`.
