@@ -29,6 +29,8 @@ Varje större val: beslut, alternativ, motivering, datum. Nyast sist.
 
 **Motivering:** starttid och stabilitet. Mätt lokalt med `--probe-gpu`: wgpu-instans, uppräkning och device tar **10–22 ms** på Metal. wgpu är alltså inte flaskhalsen vid start (se D-006). DX12 och WARP mäts i CI. Windows-runnern saknar GPU, så CI-körningen testar faktiskt reservläget.
 
+**Verifierat i CI (windows-2025, ingen GPU):** wgpu räknar upp WARP ("Microsoft Basic Render Driver", Dx12, `Cpu`) och väljer det. Fönstret öppnas och första bildrutan ritas: 318–324 ms i tre körningar, fönster och device klara efter cirka 100 ms. `--probe-gpu` på samma runner: instans 307 ms, uppräkning 414 ms, device 1198 ms (första körningen, kallt). Det är CI-siffror och bara en regressionsindikator.
+
 **Inte verifierat:** RDP-session (verifieras manuellt av användaren). Inte heller fallet där en hårdvaruadapter räknas upp men `request_device` misslyckas. Då gör vi i dag inget nytt försök med WARP. Det bör läggas till om det visar sig förekomma.
 
 ## D-003 Windows: statisk CRT även för MuPDF (2026-12-19)
@@ -41,7 +43,11 @@ Varje större val: beslut, alternativ, motivering, datum. Nyast sist.
 
 **Toolset:** `mupdf-sys` känner bara till VS2022 (`v143`) och faller annars tillbaka på `v142`. CI härleder därför `MUPDF_MSVC_PLATFORM_TOOLSET` från installerad Visual Studio.
 
-**Status:** måste verifieras i CI, eftersom Windows inte kan byggas lokalt.
+**Status: verifierat i CI (2026-12-19, windows-2025, Visual Studio 18 / toolset v145).** `dumpbin /dependents` visar bara system-DLL:er (kernel32, user32, gdi32, dwmapi, ole32, oleaut32, shell32, advapi32, dxgi, setupapi m.fl.) och ingen `vcruntime`, `ucrtbase` eller `api-ms-win-crt-*`. Manifestet (`asInvoker`, PerMonitorV2) är inbäddat. `glimt.exe` är 17,4 MB.
+
+**Fallgrop:** i Git Bash på Windows-runnern skymmer `/usr/bin/link` (coreutils) MSVC:s `link.exe`. CI sätter därför `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` explicit.
+
+**Notering:** MuPDF:s MSBuild-projekt kompilerar med `/GL`, så länkaren byter till `/LTCG` med en varning. Det är ofarligt, men varningen syns i byggloggen.
 
 ## D-004 macOS: "Öppna med" via Apple Events (2026-12-19)
 
