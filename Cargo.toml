@@ -9,7 +9,9 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/johanbrunsten/glimt"
 
 [workspace.dependencies]
-mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
+# Exact version: glimt-core/src/mupdf_raw.rs relies on its struct layouts.
+mupdf = { version = "=0.8.0", default-features = false, features = ["base14-fonts"] }
+mupdf-sys = { version = "=0.8.0", default-features = false }
 eframe = { version = "0.38.1", default-features = false }
 
 [workspace.lints.clippy]

@@ -14,6 +14,8 @@ mod gpu;
 mod macos_open;
 mod measure;
 mod strings;
+mod tiles;
+mod view;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -41,6 +43,8 @@ glimt [FIL.pdf ...]
   --exit-after-first-frame  Avsluta direkt efter första bildrutan (mätning)
   --measure-open N          Öppna filen N gånger i samma fönster, skriv ut
                             tiden till första sidan och avsluta
+  --measure-scroll          Scrolla, zooma och hoppa i filen automatiskt,
+                            skriv ut bildfrekvens och väntetider och avsluta
   --software                Tvinga programvarurendering (WARP på Windows)
   --probe-gpu               Mät wgpu-initiering utan fönster och avsluta
   --help                    Visa denna hjälp
@@ -58,6 +62,7 @@ struct Args {
     software: bool,
     probe_gpu: bool,
     measure_open: Option<u32>,
+    measure_scroll: bool,
     files: Vec<PathBuf>,
 }
 
@@ -79,6 +84,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                     _ => return Err("--measure-open kräver ett antal".into()),
                 }
             }
+            Some("--measure-scroll") => out.measure_scroll = true,
             // macOS passes -psn_* when launched from Finder on old systems.
             Some(s) if s.starts_with("-psn_") => {}
             Some(s) if s.starts_with('-') => return Err(format!("okänd flagga: {s}")),
@@ -87,6 +93,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     }
     if out.measure_open.is_some() && out.files.is_empty() {
         return Err("--measure-open kräver en fil".into());
+    }
+    if out.measure_scroll && out.files.is_empty() {
+        return Err("--measure-scroll kräver en fil".into());
     }
     Ok(out)
 }
@@ -162,7 +171,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(strings::APP_NAME)
             .with_inner_size([1100.0, 800.0])
-            .with_min_inner_size([480.0, 320.0])
+            .with_min_inner_size([640.0, 360.0])
             .with_drag_and_drop(true),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: gpu::configuration(args.software),
@@ -176,6 +185,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         smoke_duration,
         smoke_screenshot: std::env::var_os("GLIMT_SMOKE_SCREENSHOT").map(PathBuf::from),
         measure_open: args.measure_open,
+        measure_scroll: args.measure_scroll,
         files: args.files,
     };
     let mut winit_app = eframe::create_native(

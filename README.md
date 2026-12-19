@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M1 (öppna och rendera).** Glimt öppnar en PDF och visar första sidan. Bläddring, zoom, sökning och flikar saknas ännu. Se [milstolparna](#milstolpar).
+> **Status: M2 (läsmotor).** Glimt öppnar en PDF och låter dig scrolla, zooma och hoppa till en sida. Sökning, flikar och textmarkering saknas ännu. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -29,6 +29,17 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - **Windows:** Glimt ändrar aldrig registret och skapar ingen filassociation. Högerklicka på en PDF och välj **Öppna med → Välj en annan app**, sedan **Fler appar → Leta efter en annan app på den här datorn**. Välj `glimt.exe` och kryssa i **Använd alltid den här appen**. Flyttar du `glimt.exe` senare måste du göra om detta.
 - **macOS:** markera en PDF i Finder och tryck **Cmd+I**. Under **Öppna med** väljer du Glimt och klickar **Ändra alla…**.
 
+## Kortkommandon
+
+| | macOS | Windows |
+|---|---|---|
+| Öppna | Cmd+O | Ctrl+O |
+| Zooma | Cmd + plus/minus, Cmd+hjul, nyp | Ctrl + plus/minus, Ctrl+hjul |
+| Anpassa sida / 100 % / anpassa bredd | Cmd+0 / Cmd+1 / Cmd+2 | Ctrl+0 / Ctrl+1 / Ctrl+2 |
+| Gå till sida | Cmd+Option+G | Ctrl+G |
+| En skärm ner / upp | Mellanslag, Page Down / Skift+mellanslag, Page Up | samma |
+| Första / sista sidan | Home / End | samma |
+
 ## Integritet och säkerhet
 
 - Glimt gör **aldrig** några nätverksanrop: ingen telemetri och ingen uppdateringskontroll.
@@ -39,6 +50,7 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 
 - **Ingen OCR.** Skannade dokument visas, men det går inte att söka i dem.
 - **Kinesiska, japanska och koreanska tecken** visas som rutor om typsnittet inte är inbäddat i PDF-filen. Glimt skickar inte med CJK-typsnitt, eftersom de skulle nästan tredubbla filstorleken (35 MB i stället för 13 MB).
+- **Windows utan grafikkort:** Glimt startar med programvarurendering, men scroll och zoom är då mycket långsamma.
 - **Skärmläsarstöd** är begränsat. egui har bara delvis stöd via AccessKit.
 - **Tecken med fristående diakriter:** sökningen normaliserar Unicode (NFKC). Ett "å" som PDF-filen ritat som ett "a" plus en separat ring hittas därför inte som "å".
 - **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
@@ -63,14 +75,15 @@ Mät kallstart på din egen Mac (stäng tunga appar först):
 scripts/measure-startup-macos.sh dist/Glimt.app 15
 ```
 
-Mät tiden från öppning till att första sidan syns, med appen redan igång:
+Mät öppning, scroll, zoom, hopp och minne. Låt fönstret vara synligt och maskinen i fred under tiden:
 
 ```sh
-scripts/make_corpus.py                # skapar testfiler i bench/corpus/ (ca 220 MB)
-./target/release/glimt --measure-open 20 bench/corpus/large-100mb.pdf
+scripts/make_corpus.py                # skapar testfiler i bench/corpus/ (ca 250 MB)
+scripts/bench.py                      # alla testfiler, och dina egna i bench/local/
+scripts/bench.py target/release/glimt min-fil.pdf
 ```
 
-Egna filer kan läggas i `bench/local/`, som git ignorerar.
+Lägg egna filer i `bench/local/`, som git ignorerar. Skriptet behöver bara Python 3. På Windows: `python scripts\bench.py glimt.exe min-fil.pdf`.
 
 ### Kommandoradsflaggor
 
@@ -80,6 +93,7 @@ Egna filer kan läggas i `bench/local/`, som git ignorerar.
 | `--probe-gpu` | Mät wgpu-initiering utan fönster |
 | `--exit-after-first-frame` | Avsluta efter första bildrutan (mätning) |
 | `--measure-open N FIL` | Öppna filen N gånger i samma fönster och skriv ut tiden till första sidan |
+| `--measure-scroll FIL` | Scrolla, zooma och hoppa automatiskt och skriv ut bildfrekvens och väntetider |
 | `--software` | Tvinga programvarurendering (WARP på Windows) |
 
 På Windows skriver `glimt.exe` bara text om utdata omdirigeras, till exempel `glimt.exe --selftest > ut.txt`.

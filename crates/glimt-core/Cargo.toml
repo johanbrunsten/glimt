@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 mupdf = { workspace = true }
+# Raw bindings, already in the tree via `mupdf`. Used in mupdf_raw.rs only.
+mupdf-sys = { workspace = true }
 
 [lints]
 workspace = true

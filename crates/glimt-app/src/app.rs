@@ -1,9 +1,10 @@
 //! The eframe application: receives files from every source, opens them in
-//! the background and shows the first page.
+//! the background and shows the document with its toolbar.
 
 use crate::dialog::FileDialog;
-use crate::document::{fit_box, Document, Page};
-use crate::measure::{self, OpenSeries};
+use crate::document::Document;
+use crate::measure::{self, OpenSeries, ScrollTest};
+use crate::view::{Fit, ACTUAL_SIZE};
 use crate::{fonts, strings};
 use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText,
@@ -17,7 +18,25 @@ use std::time::{Duration, Instant};
 pub const ACCENT: Color32 = Color32::from_rgb(0xE8, 0xA3, 0x3D);
 
 const OPEN_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const PAGE_MARGIN: f32 = 16.0;
+const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+/// The first is shown in the tooltip. On many keyboards "+" is a shifted "=".
+const ZOOM_IN: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals),
+];
+// As in Adobe Reader and others.
+const FIT_PAGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+const ACTUAL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+const FIT_WIDTH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
+/// Cmd+G is "next hit" on macOS.
+const GO_TO_PAGE: KeyboardShortcut = KeyboardShortcut::new(
+    if cfg!(target_os = "macos") {
+        Modifiers::COMMAND.plus(Modifiers::ALT)
+    } else {
+        Modifiers::COMMAND
+    },
+    Key::G,
+);
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
 const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
 /// Frames to wait in `--measure-open` so that startup work is not measured.
@@ -33,6 +52,8 @@ pub struct LaunchOptions {
     pub smoke_screenshot: Option<PathBuf>,
     /// Open the file this many times, report timings and close.
     pub measure_open: Option<u32>,
+    /// Scroll, zoom and jump in the file, report and close.
+    pub measure_scroll: bool,
     pub files: Vec<PathBuf>,
 }
 
@@ -54,6 +75,10 @@ pub struct GlimtApp {
     /// The frame that first painted `current`, until its time is logged.
     painted_in_frame: Option<u64>,
     series: Option<OpenSeries>,
+    scroll_test: Option<ScrollTest>,
+    /// The page number being typed.
+    page_input: Option<String>,
+    focus_page_input: bool,
     /// Every path received, for smoke tests.
     received: Vec<PathBuf>,
 }
@@ -65,8 +90,12 @@ impl GlimtApp {
         cc.egui_ctx.set_fonts(fonts::definitions());
         cc.egui_ctx.all_styles_mut(|style| {
             style.visuals.selection.bg_fill = ACCENT.linear_multiply(0.6);
+            style.visuals.selection.stroke.color = style.visuals.strong_text_color();
             style.visuals.hyperlink_color = ACCENT;
         });
+        // Cmd/Ctrl and +/- zoom the document, not the interface.
+        cc.egui_ctx
+            .options_mut(|options| options.zoom_with_keyboard = false);
         #[cfg(target_os = "macos")]
         crate::macos_open::set_repaint_context(cc.egui_ctx.clone());
 
@@ -86,6 +115,9 @@ impl GlimtApp {
             error: None,
             painted_in_frame: None,
             series: None,
+            scroll_test: opts.measure_scroll.then(ScrollTest::default),
+            page_input: None,
+            focus_page_input: false,
             received: Vec::new(),
             opts,
         };
@@ -159,12 +191,6 @@ impl GlimtApp {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
-            Ok(()) if doc.is_ready() => {
-                ctx.send_viewport_cmd(ViewportCommand::Title(strings::window_title(&doc.name)));
-                self.current = Some(doc);
-                self.painted_in_frame = Some(self.frames);
-                ctx.request_repaint();
-            }
             Ok(()) => self.opening = Some(doc),
         }
     }
@@ -187,9 +213,7 @@ impl GlimtApp {
             self.painted_in_frame = None;
             if let Some(doc) = &self.current {
                 let shown = doc.requested.elapsed();
-                if matches!(doc.page, Page::Image { .. }) {
-                    measure::log_first_page(shown, &doc.timing, doc.page_count);
-                }
+                measure::log_first_page(shown, &doc.timing, doc.page_count());
                 if let Some(series) = &mut self.series {
                     if series.record(shown) {
                         let path = series.path.clone();
@@ -227,6 +251,30 @@ impl GlimtApp {
         }
     }
 
+    /// Shortcuts that work on the open document.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &mut self.current else { return };
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        if pressed(&GO_TO_PAGE) {
+            self.focus_page_input = true;
+        }
+        if ZOOM_IN.iter().any(pressed) {
+            doc.zoom_step(true);
+        }
+        if pressed(&ZOOM_OUT) {
+            doc.zoom_step(false);
+        }
+        if pressed(&FIT_PAGE) {
+            doc.set_fit(Fit::Page);
+        }
+        if pressed(&FIT_WIDTH) {
+            doc.set_fit(Fit::Width);
+        }
+        if pressed(&ACTUAL) {
+            doc.zoom_to_actual_size();
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("toolbar").exact_size(40.0).show(ui, |ui| {
@@ -237,36 +285,141 @@ impl GlimtApp {
                 if button.clicked() {
                     self.dialog.open(frame, &ctx);
                 }
-                if let Some(doc) = &self.current {
+                if self.current.is_some() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(strings::page_of(1, doc.page_count)).weak());
-                        ui.add_space(8.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            ui.add(egui::Label::new(medium(&doc.name, 14.0)).truncate());
-                        });
+                        self.document_controls(ui);
                     });
                 }
             });
         });
     }
 
-    fn content(&mut self, ui: &mut egui::Ui) {
+    /// Page number, fit and zoom, from the right; then the name in the space
+    /// that is left.
+    fn document_controls(&mut self, ui: &mut egui::Ui) {
+        self.page_field(ui);
+        let Some(doc) = &mut self.current else { return };
+        let Some(view) = &doc.view else { return };
+        let (fit, zoom) = (view.fit(), view.zoom() / ACTUAL_SIZE);
+        let hint = |ui: &egui::Ui, text: &str, shortcut: &KeyboardShortcut| {
+            strings::with_shortcut(text, &ui.ctx().format_shortcut(shortcut))
+        };
+        ui.add_space(12.0);
+        for (mode, text, shortcut) in [
+            (Fit::Page, strings::FIT_PAGE, &FIT_PAGE),
+            (Fit::Width, strings::FIT_WIDTH, &FIT_WIDTH),
+        ] {
+            let button = ui
+                .selectable_label(fit == mode, text)
+                .on_hover_text(hint(ui, text, shortcut));
+            if button.clicked() {
+                doc.set_fit(mode);
+            }
+        }
+        ui.add_space(12.0);
+        let square = egui::vec2(24.0, 24.0);
+        let larger = ui
+            .add(egui::Button::new("+").min_size(square))
+            .on_hover_text(hint(ui, strings::ZOOM_IN, &ZOOM_IN[0]));
+        let actual = ui
+            .add_sized(
+                [56.0, 24.0],
+                egui::Button::new(strings::percent(zoom)).frame(false),
+            )
+            .on_hover_text(hint(ui, strings::ZOOM_ACTUAL, &ACTUAL));
+        let smaller = ui
+            .add(egui::Button::new("−").min_size(square))
+            .on_hover_text(hint(ui, strings::ZOOM_OUT, &ZOOM_OUT));
+        if larger.clicked() {
+            doc.zoom_step(true);
+        }
+        if smaller.clicked() {
+            doc.zoom_step(false);
+        }
+        if actual.clicked() {
+            doc.zoom_to_actual_size();
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(medium(&doc.name, 14.0)).truncate());
+        });
+    }
+
+    /// The current page number, which can be edited to go to a page.
+    fn page_field(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &mut self.current else { return };
+        let Some(view) = &doc.view else { return };
+        let (current, count) = (view.current_page() + 1, view.page_count());
+        ui.label(RichText::new(strings::of_pages(count)).weak());
+        let id = egui::Id::unique("page-number");
+        let mut text = self
+            .page_input
+            .take()
+            .unwrap_or_else(|| current.to_string());
+        let shortcut = ui.ctx().format_shortcut(&GO_TO_PAGE);
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .desired_width(40.0)
+                    .align(egui::Align2::CENTER_CENTER),
+            )
+            .on_hover_text(strings::with_shortcut(strings::PAGE_HINT, &shortcut));
+        ui.label(RichText::new(strings::PAGE).weak());
+
+        if std::mem::take(&mut self.focus_page_input) {
+            field.request_focus();
+        }
+        if field.gained_focus() {
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            );
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
+        }
+        if field.lost_focus() {
+            // Escape or a click elsewhere leaves the page as it was.
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                if let Ok(page) = text.trim().parse::<usize>() {
+                    doc.go_to_page(page.clamp(1, count) - 1);
+                }
+            }
+        } else if field.has_focus() {
+            self.page_input = Some(text);
+        }
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, modal_open: bool) {
         let ctx = ui.ctx().clone();
-        let area = ui.max_rect().shrink(PAGE_MARGIN);
-        let max_side = ctx.input(|i| i.max_texture_side);
-        let fit = fit_box(area, ctx.pixels_per_point(), max_side);
-        for doc in [&mut self.current, &mut self.opening].into_iter().flatten() {
-            doc.request_fit(fit, &ctx);
+        let area = ui.max_rect();
+        if let Some(mut doc) = self.opening.take() {
+            doc.update(&ctx, area);
+            if doc.is_ready(&ctx) {
+                ctx.send_viewport_cmd(ViewportCommand::Title(strings::window_title(&doc.name)));
+                self.current = Some(doc);
+                self.page_input = None;
+                self.painted_in_frame = Some(self.frames);
+                ctx.request_repaint();
+            } else {
+                self.opening = Some(doc);
+            }
         }
 
-        if let Some(doc) = &self.current {
-            match doc.page {
-                Page::Failed => {
-                    ui.centered_and_justified(|ui| ui.label(strings::PAGE_FAILED));
+        if let Some(doc) = &mut self.current {
+            if let Some(test) = &mut self.scroll_test {
+                if self.frames > MEASURE_WARMUP_FRAMES && test.step(doc, frame.info().cpu_usage) {
+                    self.scroll_test = None;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-                _ => doc.paint(ui, area),
+                ctx.request_repaint();
+            } else {
+                doc.interact(ui, area, !modal_open);
             }
+            doc.update(&ctx, area);
+            doc.paint(ui, area);
         } else if let Some(doc) = &self.opening {
             match OPENING_NOTICE_DELAY.checked_sub(doc.requested.elapsed()) {
                 Some(wait) => ctx.request_repaint_after(wait),
@@ -369,12 +522,18 @@ impl eframe::App for GlimtApp {
 
         let modal_open =
             self.error.is_some() || self.opening.as_ref().is_some_and(|d| d.password.is_some());
-        if !modal_open && ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
-            self.dialog.open(frame, &ctx);
+        if !modal_open {
+            if ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
+                self.dialog.open(frame, &ctx);
+            }
+            self.shortcuts(&ctx);
         }
 
         self.toolbar(ui, frame);
-        egui::CentralPanel::default().show(ui, |ui| self.content(ui));
+        // No margin: pages go to the edge and bring their own.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ctx.global_style().visuals.panel_fill))
+            .show(ui, |ui| self.content(ui, frame, modal_open));
         self.password_modal(&ctx);
         self.error_modal(&ctx);
     }
@@ -395,6 +554,8 @@ mod tests {
     //! Drives the real app headlessly: synthetic input in, state out.
 
     use super::*;
+    use crate::document::Quality;
+    use crate::view::View;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -427,6 +588,7 @@ mod tests {
                 smoke_duration: None,
                 smoke_screenshot: None,
                 measure_open: None,
+                measure_scroll: false,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -462,13 +624,17 @@ mod tests {
         }
 
         fn key(&mut self, key: Key) {
+            self.shortcut(Modifiers::NONE, key);
+        }
+
+        fn shortcut(&mut self, modifiers: Modifiers, key: Key) {
             self.step(|i| {
                 i.events.push(egui::Event::Key {
                     key,
                     physical_key: None,
                     pressed: true,
                     repeat: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers,
                 });
             });
         }
@@ -481,11 +647,48 @@ mod tests {
             self.step(|i| i.dropped_files.push(Arc::new(Dropped(path))));
         }
 
-        fn texture_width(&self) -> Option<usize> {
-            match &self.app.current.as_ref()?.page {
-                Page::Image { texture, .. } => Some(texture.resolution()[0]),
-                _ => None,
+        fn doc(&self) -> &Document {
+            self.app.current.as_ref().expect("no document")
+        }
+
+        fn view(&self) -> &View {
+            self.doc().view.as_ref().expect("no view")
+        }
+
+        fn until_sharp(&mut self) {
+            self.until("sharp", |a| {
+                a.current
+                    .as_ref()
+                    .is_some_and(|d| d.quality == Quality::Sharp)
+            });
+        }
+    }
+
+    /// A document of `pages` empty A4 pages, removed at the end of the test.
+    struct Pages(PathBuf);
+
+    impl Pages {
+        fn new(name: &str, pages: usize) -> Self {
+            let mut data = String::from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n");
+            let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 3)).collect();
+            data += &format!("endobj\n2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {pages} >>\n");
+            for i in 0..pages {
+                data += &format!(
+                    "endobj\n{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\n",
+                    i + 3
+                );
             }
+            data += "endobj\ntrailer\n<< /Root 1 0 R >>\n";
+            let file = format!("glimt-{}-{name}.pdf", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            std::fs::write(&path, data).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
         }
     }
 
@@ -514,14 +717,94 @@ mod tests {
     fn argument_file_is_shown_and_rerendered_after_resize() {
         let mut h = Harness::new(vec![plain()]);
         h.until("page", |a| a.current.is_some());
-        let before = h.texture_width().unwrap();
+        assert_eq!(h.doc().quality, Quality::Sharp);
+        let before = h.view().zoom();
         h.size = egui::vec2(1600.0, 1200.0);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while h.texture_width().unwrap() <= before {
-            assert!(Instant::now() < deadline, "never re-rendered");
+        h.step(|_| {});
+        assert!(h.view().zoom() > before * 1.9);
+        assert_eq!(h.doc().quality, Quality::Blurry, "old tiles, stretched");
+        h.until_sharp();
+    }
+
+    #[test]
+    fn keyboard_scrolls_and_zooms() {
+        let file = Pages::new("keys", 50);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until("page", |a| a.current.is_some());
+        assert_eq!(h.view().page_count(), 50);
+        assert_eq!(h.view().fit(), Fit::Width);
+
+        h.key(Key::PageDown);
+        h.until("scrolled", |a| {
+            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            view.is_some_and(|v| v.y() > 400.0)
+        });
+        h.key(Key::End);
+        assert_eq!(h.view().current_page(), 49);
+        h.until_sharp();
+        h.key(Key::Home);
+        assert_eq!(h.view().y(), 0.0);
+
+        h.shortcut(Modifiers::COMMAND, Key::Num0);
+        assert_eq!(h.view().fit(), Fit::Page);
+        h.shortcut(Modifiers::COMMAND, Key::Num1);
+        assert_eq!(h.view().zoom(), ACTUAL_SIZE);
+        h.shortcut(Modifiers::COMMAND, Key::Plus);
+        assert!((h.view().zoom() / ACTUAL_SIZE - 1.1).abs() < 1e-6);
+        assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must not zoom");
+        h.until_sharp();
+    }
+
+    #[test]
+    fn go_to_page_with_the_keyboard() {
+        let file = Pages::new("goto", 50);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until("page", |a| a.current.is_some());
+        h.shortcut(GO_TO_PAGE.modifiers, GO_TO_PAGE.logical_key);
+        h.step(|_| {});
+        h.type_text("37");
+        // Typing must not scroll or navigate by itself.
+        assert_eq!(h.view().current_page(), 0);
+        h.key(Key::Enter);
+        assert_eq!(h.view().current_page(), 36);
+        h.until_sharp();
+
+        // Out of range goes to the last page; nonsense changes nothing.
+        for (typed, page) in [("999", 49), ("x", 49), ("0", 0)] {
+            h.shortcut(GO_TO_PAGE.modifiers, GO_TO_PAGE.logical_key);
             h.step(|_| {});
-            std::thread::sleep(Duration::from_millis(2));
+            h.type_text(typed);
+            h.key(Key::Enter);
+            assert_eq!(h.view().current_page(), page, "typed {typed}");
         }
+    }
+
+    #[test]
+    fn wheel_scrolls_and_pinch_zooms_at_the_pointer() {
+        let file = Pages::new("wheel", 50);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until("page", |a| a.current.is_some());
+        let pointer = egui::pos2(300.0, 400.0);
+        h.step(|i| i.events.push(egui::Event::PointerMoved(pointer)));
+        for _ in 0..5 {
+            h.step(|i| {
+                i.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                });
+            });
+        }
+        h.until("scrolled", |a| {
+            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            view.is_some_and(|v| v.y() > 300.0)
+        });
+        let before = h.view().zoom();
+        h.step(|i| i.events.push(egui::Event::Zoom(1.5)));
+        assert!((h.view().zoom() / before - 1.5).abs() < 1e-3);
+        assert_eq!(h.view().fit(), Fit::Free);
     }
 
     #[test]

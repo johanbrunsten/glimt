@@ -57,6 +57,7 @@ expect!(mupdf::Pixmap, send = false, sync = false);
 expect!(mupdf::Cookie, send = false, sync = false);
 expect!(mupdf::TextPage, send = false, sync = false);
 expect!(glimt_core::MuPdfDocument, send = false, sync = false);
+expect!(glimt_core::MuPdfPage, send = true, sync = true);
 
 #[test]
 fn thread_safety_matrix_compiles() {

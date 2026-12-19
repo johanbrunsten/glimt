@@ -20,6 +20,15 @@ pub fn configuration(force_software: bool) -> WgpuConfiguration {
     setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
         select_adapter(adapters, surface, force_software)
     }));
+    if cfg!(windows) {
+        // The default reserves memory in large blocks. Measured with WARP,
+        // this lowers the peak from 826 to 483 MB (D-014).
+        let default = setup.device_descriptor.clone();
+        setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..default(adapter)
+        });
+    }
     WgpuConfiguration {
         wgpu_setup: WgpuSetup::CreateNew(setup),
         ..Default::default()

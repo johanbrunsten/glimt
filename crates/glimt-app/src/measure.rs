@@ -1,10 +1,10 @@
 //! Measurement and smoke-test hooks, driven by flags and environment
 //! variables. Inactive in normal use, apart from timing lines on stdout.
 
-use crate::document::OpenTiming;
+use crate::document::{Document, OpenTiming, Quality};
 use eframe::egui::{self, ColorImage, ViewportCommand};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `--measure-open N`: opens one file repeatedly in a running window.
 pub struct OpenSeries {
@@ -43,12 +43,146 @@ impl OpenSeries {
 /// Logs the time from the open request until the page was on screen.
 pub fn log_first_page(shown: Duration, t: &OpenTiming, pages: usize) {
     println!(
-        "first_page_ms={:.1} open={:.1} render={:.1} upload={:.1} pages={pages}",
+        "first_page_ms={:.1} open={:.1} render={:.1} pages={pages}",
         ms(shown),
         ms(t.open),
-        ms(t.render),
-        ms(t.upload)
+        ms(t.render)
     );
+}
+
+/// `--measure-scroll`: drives the view of the open document and reports how
+/// smooth it was. One step per frame.
+#[derive(Default)]
+pub struct ScrollTest {
+    phase: usize,
+    started: Option<Instant>,
+    last: Option<Instant>,
+    intervals: Vec<f64>,
+    cpu: Vec<f64>,
+    blank: usize,
+    blurry: usize,
+    start_zoom: f64,
+    jumps: Vec<f64>,
+    jumped: Option<Instant>,
+    seed: usize,
+    peak_textures: usize,
+}
+
+/// Name, seconds, and points per second.
+const SCROLLS: [(&str, f64, f64); 2] =
+    [("scroll_slow", 4.0, 1500.0), ("scroll_fast", 4.0, 15_000.0)];
+const ZOOM_SECONDS: f64 = 4.0;
+const JUMPS: usize = 30;
+const JUMP_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl ScrollTest {
+    /// Moves the view. `cpu` is the CPU time of the previous frame in
+    /// seconds. Returns whether the test is finished.
+    pub fn step(&mut self, doc: &mut Document, cpu: Option<f32>) -> bool {
+        let now = Instant::now();
+        let started = *self.started.get_or_insert(now);
+        let first = self.last.is_none();
+        let dt = self.last.replace(now).map_or(0.0, |l| ms(now - l));
+        self.peak_textures = self.peak_textures.max(doc.texture_bytes());
+        let quality = doc.quality;
+        let Some(view) = &mut doc.view else {
+            return true;
+        };
+        if !first {
+            self.intervals.push(dt);
+            self.cpu.extend(cpu.map(|s| f64::from(s) * 1e3));
+            self.blank += usize::from(quality == Quality::Blank);
+            self.blurry += usize::from(quality == Quality::Blurry);
+        }
+        let t = (now - started).as_secs_f64();
+
+        if let Some((name, seconds, speed)) = SCROLLS.get(self.phase) {
+            view.scroll_by(speed * dt / 1e3);
+            // Start over at the end of short documents.
+            if view.y() >= view.max_y() {
+                view.scroll_to(0.0);
+            }
+            if t >= *seconds {
+                self.report(name);
+            }
+        } else if self.phase == SCROLLS.len() {
+            if first {
+                self.start_zoom = view.zoom();
+            }
+            // Half to double size and back, once per second.
+            let zoom = self.start_zoom * (t * std::f64::consts::TAU).sin().exp2();
+            view.zoom_at(zoom, view.viewport() / 2.0);
+            if t >= ZOOM_SECONDS {
+                view.zoom_at(self.start_zoom, view.viewport() / 2.0);
+                self.report("zoom");
+            }
+        } else {
+            let pages = view.page_count();
+            let arrived = match self.jumped {
+                None => quality == Quality::Sharp || t > JUMP_TIMEOUT.as_secs_f64(),
+                Some(at) => {
+                    let done = quality == Quality::Sharp || now - at > JUMP_TIMEOUT;
+                    if done {
+                        self.jumps.push(ms(now - at));
+                    }
+                    done
+                }
+            };
+            if self.jumps.len() == JUMPS {
+                if let Some((min, median, max)) = summary(&self.jumps) {
+                    println!(
+                        "jump_sharp median={median:.1} ms min={min:.1} max={max:.1} n={JUMPS}"
+                    );
+                }
+                self.report("jump_frames");
+                println!(
+                    "texture_peak_mb={:.0}",
+                    self.peak_textures as f64 / 1048576.0
+                );
+                return true;
+            }
+            if arrived {
+                self.seed = (self.seed * 1103 + 12_347) % 1_000_003;
+                view.go_to_page(self.seed % pages);
+                self.jumped = Some(now);
+            }
+        }
+        false
+    }
+
+    fn report(&mut self, name: &str) {
+        let n = self.intervals.len().max(1);
+        let share = |count: usize| count as f64 * 100.0 / n as f64;
+        // Two refreshes or more at 60 Hz.
+        let late = self.intervals.iter().filter(|i| **i > 25.0).count();
+        println!(
+            "{name} fps={:.1} late={:.1}% interval_p50={:.1} p99={:.1} max={:.1} ms \
+             cpu_p50={:.1} p99={:.1} max={:.1} ms blurry={:.1}% blank={:.1}% frames={n}",
+            n as f64 * 1e3 / self.intervals.iter().sum::<f64>().max(1.0),
+            share(late),
+            percentile(&self.intervals, 0.5),
+            percentile(&self.intervals, 0.99),
+            percentile(&self.intervals, 1.0),
+            percentile(&self.cpu, 0.5),
+            percentile(&self.cpu, 0.99),
+            percentile(&self.cpu, 1.0),
+            share(self.blurry),
+            share(self.blank),
+        );
+        *self = Self {
+            phase: self.phase + 1,
+            start_zoom: self.start_zoom,
+            peak_textures: self.peak_textures,
+            ..Self::default()
+        };
+    }
+}
+
+fn percentile(values: &[f64], p: f64) -> f64 {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    let i = (v.len().saturating_sub(1) as f64 * p).round() as usize;
+    v.get(i).copied().unwrap_or(0.0)
 }
 
 /// Saves the window's own content to `path`, then closes the window.
@@ -111,6 +245,15 @@ mod tests {
         assert_eq!(summary(&[3.0, 1.0, 2.0]), Some((1.0, 2.0, 3.0)));
         assert_eq!(summary(&[4.0, 1.0, 2.0, 3.0]), Some((1.0, 2.5, 4.0)));
         assert_eq!(summary(&[]), None);
+    }
+
+    #[test]
+    fn percentiles() {
+        let v: Vec<f64> = (0..=100).rev().map(f64::from).collect();
+        assert_eq!(percentile(&v, 0.5), 50.0);
+        assert_eq!(percentile(&v, 0.99), 99.0);
+        assert_eq!(percentile(&v, 1.0), 100.0);
+        assert_eq!(percentile(&[], 0.5), 0.0);
     }
 
     #[test]
