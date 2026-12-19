@@ -174,4 +174,33 @@ Texturcachen (LRU) får 96 MB. Det som syns kastas aldrig, även om det skulle g
 - **Första visning:** dokumentet visas när första skärmen är skarp, eller efter 100 ms så snart en förhandsbild finns.
 - **Tröghet:** på styrplatta kommer den från macOS. Mushjul och tangenter glider mjukt men har ingen egen tröghet.
 
-**Mätt** (M1 Pro, 120 Hz-skärm, release). Första sida, median av 10: 33–85 ms för alla filer utom `vector` (300–337 ms, förhandsbilden). Hopp till slumpad sida tills den är skarp, median av 30: 17–42 ms för text och 100 MB-filen, 75 ms skannat, 317 ms `vector`. CPU per bildruta vid snabb scroll, p99: högst 8,7 ms. Bildfrekvensen var oftast 118–120 fps, men sjönk i vissa körningar till 47–62 fps för samma fil och program, i ett fall med 30 % bildrutor över 25 ms. Datorn gick då på batteri. CPU-tiden räckte för 60 fps i alla körningar, så orsaken tros vara strömhantering eller skärmens variabla frekvens. Det är inte bevisat och bör mätas om på nätström.
+**Mätt** (M1 Pro, 120 Hz-skärm, release, nätström, `scripts/bench.py` tre gånger; lägsta–högsta):
+
+| Fil | Första sida | Hopp till skarp sida | Snabb scroll | Minne, topp |
+|---|---|---|---|---|
+| large-100mb | 33 ms | 17–20 ms | 118–119 fps | 444–453 MB |
+| large-100mb-no-xref | 33 ms | 17 ms | 118–119 fps | 439–462 MB |
+| text-1000 | 35–37 ms | 25 ms | 119 fps | 323–351 MB |
+| scan | 66–67 ms | 59–67 ms | 120 fps | 357–362 MB |
+| vector | 300–308 ms | 387 ms | 120 fps | 279–283 MB |
+
+Inga bildrutor över 25 ms. CPU per bildruta p99 högst 7,1 ms. För `vector` visas förhandsbilden först, och vid snabb scroll syns en tom sida i 28 % av bildrutorna.
+
+På batteri sjönk bildfrekvensen i vissa körningar till 47–62 fps för samma fil och program, i ett fall med 30 % bildrutor över 25 ms. Det återkom inte på nätström. Strömhantering är den troliga orsaken men är inte bevisad.
+
+## D-014 Programvarurendering på Windows är långsam (2026-12-19)
+
+**Mätt i CI** (windows-2025, 2 kärnor, ingen GPU, WARP, `text-1000`):
+
+| Variant | Scroll | Zoom | Minne, topp |
+|---|---|---|---|
+| Standard | 1,7 fps | 1,7 fps | 826 MB |
+| Sidorna ritas inte | 2,6 fps | 5,7 fps | 306 MB |
+| Utan dithering | 1,7 fps | 1,7 fps | 827 MB |
+| Utan vsync | 1,7 fps | 1,9 fps | 827 MB |
+| En köad bildruta | 1,5 fps | 2,1 fps | 825 MB |
+| `MemoryHints::MemoryUsage` | 1,7 fps | 1,9 fps | 483 MB |
+
+**Slutsats:** även ett nästan tomt fönster når bara 5,7 fps. Ingen av inställningarna ändrar farten märkbart. Vad som tar tiden är inte fastställt. Reservläget gör alltså att appen startar och visar rätt innehåll, men på en sådan maskin är den inte behaglig att läsa i.
+
+**Beslut:** `MemoryHints::MemoryUsage` på Windows. Effekten med riktig GPU är inte mätt. Farten optimeras inte vidare förrän den är mätt på riktig Windows-hårdvara och i en RDP-session, eftersom CI-maskinen kan vara missvisande. Om reservläget behöver bli snabbt är alternativen en CPU-renderare (avfärdad i D-002) eller att bara rita om det som ändrats.

@@ -50,6 +50,7 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 
 - **Ingen OCR.** Skannade dokument visas, men det går inte att söka i dem.
 - **Kinesiska, japanska och koreanska tecken** visas som rutor om typsnittet inte är inbäddat i PDF-filen. Glimt skickar inte med CJK-typsnitt, eftersom de skulle nästan tredubbla filstorleken (35 MB i stället för 13 MB).
+- **Windows utan grafikkort:** Glimt startar med programvarurendering, men scroll och zoom är då mycket långsamma.
 - **Skärmläsarstöd** är begränsat. egui har bara delvis stöd via AccessKit.
 - **Tecken med fristående diakriter:** sökningen normaliserar Unicode (NFKC). Ett "å" som PDF-filen ritat som ett "a" plus en separat ring hittas därför inte som "å".
 - **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
