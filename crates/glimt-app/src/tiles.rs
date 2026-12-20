@@ -5,7 +5,7 @@
 //! page is one tile at a low scale.
 
 use eframe::egui::{Context, TextureHandle, TextureId, TextureOptions};
-use eframe::epaint::{Color32, ColorImage};
+use eframe::epaint::ColorImage;
 use glimt_core::{PageSize, PixelRect, RenderJob, RgbaImage};
 use std::collections::HashMap;
 
@@ -140,12 +140,13 @@ impl TileCache {
 
     #[cfg(test)]
     pub fn insert_blank(&mut self, ctx: &Context, job: RenderJob) {
-        self.insert_image(ctx, job, ColorImage::filled([1, 1], Color32::WHITE));
+        self.insert_image(
+            ctx,
+            job,
+            ColorImage::filled([1, 1], eframe::epaint::Color32::WHITE),
+        );
     }
 }
-
-/// Paper, shown where nothing is rendered yet.
-pub const PAPER: Color32 = Color32::WHITE;
 
 #[cfg(test)]
 mod tests {

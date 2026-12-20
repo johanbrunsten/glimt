@@ -209,6 +209,7 @@ fn rendered(w: &DocumentWorker) -> RenderJob {
                 Event::Opened { .. }
                 | Event::Sizes { .. }
                 | Event::Outline { .. }
+                | Event::Pictures { .. }
                 | Event::Indexed { .. },
             ) => {}
             other => panic!("unexpected {other:?}"),
@@ -274,9 +275,39 @@ fn reports_every_page_size() {
                 known += sizes.len();
             }
             Some(Event::Opened { page_count, .. }) => assert_eq!(page_count, 100),
-            Some(Event::Outline { .. } | Event::Indexed { .. }) => {}
+            Some(Event::Outline { .. } | Event::Pictures { .. } | Event::Indexed { .. }) => {}
             other => panic!("unexpected {other:?}"),
         }
     }
     assert_eq!(known, 100);
+}
+
+/// Pictures are found where they are seen: the second is cropped.
+#[test]
+fn finds_pictures() {
+    let content = "q 300 0 0 200 60 420 cm /I Do Q \
+                   q 400 520 100 60 re W n 200 0 0 125 350 480 cm /I Do Q 0 0 50 50 re f";
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R\n\
+         /Resources << /XObject << /I 5 0 R >> >> >>\nendobj\n\
+         4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n\
+         5 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8\n\
+         /ColorSpace /DeviceGray /Length 1 >>\nstream\nA\nendstream\nendobj\n\
+         trailer\n<< /Root 1 0 R >>\n",
+        content.len()
+    );
+    let doc = MuPdfEngine
+        .open(Source::Bytes(pdf.as_bytes()), None)
+        .unwrap();
+    let page = doc.prepare_page(0, &CancelToken::default()).unwrap();
+    let mut found: Vec<_> = page.pictures().unwrap();
+    found.iter_mut().for_each(|a| {
+        *a = (a.0.round(), a.1.round(), a.2.round(), a.3.round());
+    });
+    assert_eq!(
+        found,
+        [(60.0, 222.0, 360.0, 422.0), (400.0, 262.0, 500.0, 322.0)]
+    );
 }

@@ -274,3 +274,30 @@ Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oför
 - Kan ett fönster inte ritas (skärmen av eller låst) hoppar egui-wgpu 0.38.1 ur bildrutan innan texturer släpps (`winit.rs`). Minnet växer då för varje flikbyte, 17 MB i mätningen, och upp till 10 GB efter 600 byten. Byten sker i praktiken bara när fönstret syns, så vi bygger inte runt det. När bildrutorna ritas klart planar minnet ut: 320–580 MB under 600 byten, mätt med en skärmbild per bildruta.
 - Första minnesmätningen med synligt fönster gav 217 MB med 3 flikar och 296 MB med 10, före regeln om bakgrundsindexering.
 - Innehållsförteckningar med 1 000 och 10 000 rubriker lästes på 3,8 och 19,5 ms.
+
+## D-019 Sparat tillstånd (2026-12-20)
+
+**Val**
+- En textfil, `glimt.conf`, med en inställning per rad. Eget format i stället för `serde` med ett filformat: cirka 100 rader kod och inga nya beroenden. Rader som inte går att tolka hoppas över.
+- En egen tråd skriver, högst en gång i sekunden, till en temporär fil som sedan byter namn. Vid avslut väntar programmet högst två sekunder på den sista skrivningen.
+- En fils läsplats gäller bara om sökväg, storlek och ändringstid stämmer. Dokumenttråden hämtar uppgifterna, så att en långsam nätverksdisk inte stoppar gränssnittet.
+- Den aktiva fliken öppnas först. Övriga öppnas i bakgrunden och renderas när de visas.
+- **Skydd mot kraschslinga:** medan flikar återöppnas, och tio sekunder efter, finns raden `restoring` i filen. Finns den vid start öppnas flikarna inte av sig själva. Utan det kunde en fil som kraschar MuPDF göra att Glimt aldrig gick att starta.
+- Windows startar en process per öppnad fil. Den första äger flikar och inställningar (namngiven mutex), och alla slår samman sina filposter med det som finns på disk.
+
+**Alternativ:** `directories` för sökvägen. Två miljövariabler räcker.
+
+**Verifierat:** process dödad med `kill -9`, flikarna kom tillbaka. Dödad igen direkt efter start, flikarna hölls inne. Att läsa filen tar 0,1–0,2 ms vid start.
+
+## D-020 Teman och sidlägen (2026-12-20)
+
+**Val**
+- Samma texturer i alla lägen. Sepia är en färgton i egui:s vanliga ritning. Invertering görs av en egen shader i egui:s ritpass.
+- Färgen c blir c + 1 − 2L, där L är luminansen: ljust blir mörkt men skillnaden mellan rött, grönt och blått består. Resultatet läggs mellan `#1B1C1F` och `#E9E8E5`, eftersom rent svart mot vitt är tröttsamt att läsa.
+- Bildernas ytor hämtas från MuPDF:s textstruktur, beskurna som på sidan, och ritas ovanpå som de är. Täcker bilderna minst 80 % av sidan, eller är de fler än 500, räknas sidan som skannad och allt inverteras.
+- Shadern läser texturer som egui har laddat upp, vilket sker efter bildrutan där de skapas. En ny ruta syns därför en bildruta senare i inverterat läge.
+- Accenten är `#E8A33D` i mörkt läge och `#A86200` i ljust, eftersom den ljusa tonen har för låg kontrast mot vitt. Ett test räknar alla par mot WCAG AA (4,5:1 för text, 3:1 för linjer).
+
+**Mätt** (M1 Pro, samma körning, snabb scroll i `text-1000` och `mixed`): M4 118,5 och 117,6 fps, normal 115,8 och 117,5, inverterad 109,4 och 117,3, sepia 116,8 och 118,0.
+
+**Kända brister:** text som ligger ovanpå ett foto behåller sina färger, liksom hela den rektangel bilden upptar. Ett foto som fyller sidan inverteras.

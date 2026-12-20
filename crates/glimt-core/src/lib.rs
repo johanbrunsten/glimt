@@ -12,9 +12,11 @@ pub mod worker;
 
 pub use cancel::CancelToken;
 pub use engine::{
-    Action, EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
-    PreparedPage, Quad, RgbaImage, Source,
+    Action, Area, EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine,
+    PixelRect, PreparedPage, Quad, RgbaImage, Source,
 };
 pub use index::{Hit, IndexedPage, Query};
 pub use mupdf_engine::{MuPdfDocument, MuPdfEngine, MuPdfPage};
-pub use worker::{finish_threads, DocumentWorker, Event, PageHits, RenderJob, SearchProgress};
+pub use worker::{
+    finish_threads, DocumentWorker, Event, FileStamp, PageHits, RenderJob, SearchProgress,
+};

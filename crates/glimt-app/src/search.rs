@@ -395,7 +395,7 @@ fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bo
     let marked = TextFormat {
         font_id: FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into())),
         color: strong,
-        underline: egui::Stroke::new(1.5, crate::app::ACCENT),
+        underline: egui::Stroke::new(1.5, crate::theme::accent(visuals)),
         ..Default::default()
     };
     job.append(&before, 0.0, plain.clone());

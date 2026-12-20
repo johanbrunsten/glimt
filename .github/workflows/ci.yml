@@ -175,6 +175,10 @@ jobs:
           GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=search.bmp GLIMT_SMOKE_SEARCH=avloppsvatten \
             to 120 "$B" crates/glimt-core/tests/data/search.pdf
           "$py" scripts/check_screenshot.py search.bmp --marks
+          # Our own shader draws this one.
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=dark.bmp GLIMT_SMOKE_LOOK=dark \
+            to 120 "$B" crates/glimt-core/tests/data/search.pdf
+          "$py" scripts/check_screenshot.py dark.bmp --inverted
 
       # Slow runners must not fail the build: results are compared with
       # bench/baseline and only give warnings.

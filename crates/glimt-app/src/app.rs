@@ -4,23 +4,22 @@
 use crate::dialog::FileDialog;
 use crate::document::Document;
 use crate::external::{self, Address};
+use crate::look::{Look, PageMode};
 use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
 use crate::panel::{self, Panel};
 use crate::search::Action;
+use crate::state::{Store, Window};
 use crate::tabs::{self, TabAction, Tabs};
 use crate::view::{Fit, ACTUAL_SIZE};
-use crate::{fonts, strings};
+use crate::{fonts, strings, theme};
 use eframe::egui::{
-    self, Align, Color32, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText,
-    Stroke, StrokeKind, ViewportCommand,
+    self, Align, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText, Stroke,
+    StrokeKind, ThemePreference, ViewportCommand,
 };
 use glimt_core::EngineError;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-/// Warm amber accent (placeholder; final palette and WCAG check in M5).
-pub const ACCENT: Color32 = Color32::from_rgb(0xE8, 0xA3, 0x3D);
 
 const OPEN_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
@@ -70,6 +69,11 @@ const PREVIOUS_TAB: [KeyboardShortcut; 2] = [
 const MAC_CMD_SHIFT: Modifiers = Modifiers::MAC_CMD.plus(Modifiers::SHIFT);
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
 const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
+/// If Glimt crashes sooner than this after reopening its tabs, it does not
+/// reopen them by itself the next time.
+const RESTORE_TRIAL: Duration = Duration::from_secs(10);
+/// Files offered when none is open.
+const RECENT: usize = 8;
 /// Frames to wait in `--measure-open` so that startup work is not measured.
 const MEASURE_WARMUP_FRAMES: u64 = 10;
 
@@ -91,13 +95,33 @@ pub struct LaunchOptions {
     pub measure_tabs: bool,
     /// Show this panel from the start (smoke tests).
     pub smoke_panel: Option<String>,
+    /// Use this theme or page mode (smoke tests).
+    pub smoke_look: Option<String>,
     pub files: Vec<PathBuf>,
 }
 
 /// An open that failed, shown until dismissed.
 struct OpenError {
-    file: String,
-    message: &'static str,
+    title: String,
+    message: String,
+}
+
+impl OpenError {
+    fn new(file: &str, message: &str) -> Self {
+        Self {
+            title: strings::open_failed_title(file),
+            message: message.into(),
+        }
+    }
+}
+
+/// A file waiting to be opened.
+struct Waiting {
+    path: PathBuf,
+    /// Its number among the tabs of the last session, if it comes from there.
+    slot: Option<usize>,
+    /// Whether to switch to it.
+    show: bool,
 }
 
 /// A link out of the document that the reader clicked.
@@ -117,7 +141,17 @@ pub struct GlimtApp {
     /// ready.
     opening: Option<Document>,
     /// Files to open after that, one at a time.
-    queue: VecDeque<PathBuf>,
+    queue: VecDeque<Waiting>,
+    /// Whether the document being opened is to be shown.
+    opening_shown: bool,
+    /// Files from the last session that could not be opened.
+    lost: Vec<String>,
+    /// When the tabs of the last session were open again.
+    restored: Option<Instant>,
+    /// Tabs not reopened, because Glimt crashed the last time it tried.
+    held_back: Vec<String>,
+    look: Look,
+    store: Store,
     /// The side panel, if it is shown.
     panel: Option<Panel>,
     /// What the panel showed before the search.
@@ -139,15 +173,23 @@ pub struct GlimtApp {
 }
 
 impl GlimtApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, mut opts: LaunchOptions) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        mut opts: LaunchOptions,
+        mut store: Store,
+    ) -> Self {
         // eframe calls this once the window and the wgpu device exist.
         crate::phase("window_and_gpu_ready");
         cc.egui_ctx.set_fonts(fonts::definitions());
-        cc.egui_ctx.all_styles_mut(|style| {
-            style.visuals.selection.bg_fill = ACCENT.linear_multiply(0.6);
-            style.visuals.selection.stroke.color = style.visuals.strong_text_color();
-            style.visuals.hyperlink_color = ACCENT;
-        });
+        theme::install(&cc.egui_ctx);
+        match opts.smoke_look.as_deref() {
+            Some("light") => store.state.theme = ThemePreference::Light,
+            Some("dark") => store.state.theme = ThemePreference::Dark,
+            Some("sepia") => store.state.pages = Some(PageMode::Sepia),
+            Some("inverted") => store.state.pages = Some(PageMode::Inverted),
+            _ => {}
+        }
+        cc.egui_ctx.set_theme(store.state.theme);
         // Cmd/Ctrl and +/- zoom the document, not the interface.
         cc.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
@@ -168,7 +210,13 @@ impl GlimtApp {
             tabs: Tabs::default(),
             opening: None,
             queue: VecDeque::new(),
-            panel: None,
+            opening_shown: true,
+            lost: Vec::new(),
+            restored: None,
+            held_back: Vec::new(),
+            look: Look::new(cc.wgpu_render_state.as_ref()),
+            panel: store.state.panel,
+            store,
             before_search: None,
             followed: None,
             leaving: None,
@@ -184,18 +232,59 @@ impl GlimtApp {
         };
         match (app.opts.measure_open, files.first()) {
             (Some(runs), Some(file)) => app.series = Some(OpenSeries::new(file.clone(), runs)),
-            _ => app.receive(files, &cc.egui_ctx),
+            _ => {
+                app.restore(files.is_empty());
+                app.receive(files, &cc.egui_ctx);
+            }
         }
         crate::phase("app_created");
         app
     }
 
-    /// Opens `files` in tabs, in order.
+    /// Lines up the tabs of the last session, the active one first. With
+    /// `show` it is also shown.
+    fn restore(&mut self, show: bool) {
+        let state = &mut self.store.state;
+        if std::mem::replace(&mut state.restoring, false) {
+            self.held_back = std::mem::take(&mut state.tabs);
+        } else {
+            let (tabs, active) = (state.tabs.clone(), state.active);
+            self.reopen(&tabs, active, show);
+        }
+    }
+
+    fn reopen(&mut self, tabs: &[String], active: usize, show: bool) {
+        let waiting = |(slot, path): (usize, &String)| Waiting {
+            path: path.into(),
+            slot: Some(slot),
+            show: show && slot == active,
+        };
+        self.queue.extend(tabs.iter().enumerate().map(waiting));
+        self.queue
+            .make_contiguous()
+            .sort_by_key(|w| w.slot.is_some_and(|s| s != active));
+        self.store.state.restoring = !tabs.is_empty();
+        self.store.save();
+    }
+
+    /// Whether tabs of the last session remain to be opened.
+    fn is_restoring(&self) -> bool {
+        self.queue.iter().any(|w| w.slot.is_some())
+            || self.opening.as_ref().is_some_and(|d| d.slot.is_some())
+    }
+
+    /// Opens `files` in tabs, in order and before any from the last session.
     fn receive(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
-        for file in &files {
+        let first = self.queue.iter().take_while(|w| w.slot.is_none()).count();
+        for (at, file) in (first..).zip(&files) {
             // Only makes it absolute, without touching the file.
             let path = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-            self.queue.push_back(path);
+            let waiting = Waiting {
+                path,
+                slot: None,
+                show: true,
+            };
+            self.queue.insert(at, waiting);
         }
         self.received.extend(files);
         self.open_next(ctx);
@@ -204,13 +293,26 @@ impl GlimtApp {
     /// Starts opening the next file, unless something is in the way.
     fn open_next(&mut self, ctx: &egui::Context) {
         while self.opening.is_none() && self.error.is_none() {
-            let Some(path) = self.queue.pop_front() else {
-                return;
+            let Some(next) = self.queue.pop_front() else {
+                break;
             };
-            match self.tabs.position(&path) {
-                Some(number) => self.tab_action(TabAction::Select(number), ctx),
-                None => self.open(path, ctx),
+            match self.tabs.position(&next.path) {
+                Some(number) if next.show => self.tab_action(TabAction::Select(number), ctx),
+                Some(_) => {}
+                None => {
+                    self.open(next.path, ctx);
+                    self.opening_shown = next.show;
+                    if let Some(doc) = &mut self.opening {
+                        doc.slot = next.slot;
+                    }
+                }
             }
+        }
+        if !self.lost.is_empty() && self.error.is_none() && !self.is_restoring() {
+            self.error = Some(OpenError {
+                title: strings::LOST_TITLE.into(),
+                message: strings::lost_files(&std::mem::take(&mut self.lost)),
+            });
         }
     }
 
@@ -274,13 +376,16 @@ impl GlimtApp {
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.error = None;
         match Document::open(path.clone(), ctx) {
-            Ok(doc) => self.opening = Some(doc),
+            Ok(mut doc) => {
+                let known = path.to_str().and_then(|p| self.store.find(p));
+                doc.resume = known.map(|k| (k.stamp, k.place));
+                self.opening = Some(doc);
+                self.opening_shown = true;
+            }
             Err(e) => {
                 eprintln!("glimt: could not start document thread: {e}");
-                self.error = Some(OpenError {
-                    file: path.to_string_lossy().into_owned(),
-                    message: strings::open_error(&EngineError::Panicked(String::new())),
-                });
+                let message = strings::open_error(&EngineError::Panicked(String::new()));
+                self.error = Some(OpenError::new(&path.to_string_lossy(), message));
             }
         }
     }
@@ -315,10 +420,12 @@ impl GlimtApp {
             Err(error) => {
                 eprintln!("glimt: {}: {error}", doc.path.display());
                 println!("open_error={error}");
-                self.error = Some(OpenError {
-                    file: doc.name,
-                    message: strings::open_error(&error),
-                });
+                if doc.slot.is_some() {
+                    self.lost.push(doc.path.to_string_lossy().into_owned());
+                    ctx.request_repaint();
+                } else {
+                    self.error = Some(OpenError::new(&doc.name, strings::open_error(&error)));
+                }
                 if self.series.take().is_some() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -465,7 +572,7 @@ impl GlimtApp {
             return;
         }
         let ctx = ui.ctx().clone();
-        let fill = ui.visuals().extreme_bg_color;
+        let fill = theme::sunken(ui.visuals());
         let action = egui::Panel::top("tabs")
             .exact_size(tabs::HEIGHT)
             .frame(egui::Frame::new().fill(fill))
@@ -506,11 +613,45 @@ impl GlimtApp {
                             self.set_panel(Some(Panel::Search));
                         }
                     }
+                }
+                self.look_menu(ui);
+                if self.tabs.len() > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.document_controls(ui);
                     });
                 }
             });
+        });
+    }
+
+    /// Theme and page mode.
+    fn look_menu(&mut self, ui: &mut egui::Ui) {
+        let state = &mut self.store.state;
+        ui.menu_button(strings::LOOK, |ui| {
+            ui.set_min_width(170.0);
+            ui.label(RichText::new(strings::PAGE_MODE).weak());
+            for (mode, text) in [
+                (None, strings::MODE_AUTO),
+                (Some(PageMode::Normal), strings::MODE_NORMAL),
+                (Some(PageMode::Inverted), strings::MODE_INVERTED),
+                (Some(PageMode::Sepia), strings::MODE_SEPIA),
+            ] {
+                let choice = ui.radio_value(&mut state.pages, mode, text);
+                if mode.is_none() {
+                    choice.on_hover_text(strings::MODE_AUTO_HINT);
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new(strings::THEME).weak());
+            for (theme, text) in [
+                (ThemePreference::System, strings::THEME_SYSTEM),
+                (ThemePreference::Light, strings::THEME_LIGHT),
+                (ThemePreference::Dark, strings::THEME_DARK),
+            ] {
+                if ui.radio_value(&mut state.theme, theme, text).changed() {
+                    ui.ctx().set_theme(theme);
+                }
+            }
         });
     }
 
@@ -525,7 +666,7 @@ impl GlimtApp {
             .show(ui, |ui| {
                 let choice = panel::header(ui, shown);
                 match shown {
-                    Panel::Pages => panel::pages(ui, doc, follow),
+                    Panel::Pages => panel::pages(ui, doc, &self.look, follow),
                     Panel::Outline => panel::outline(ui, doc),
                     Panel::Search => {
                         let pages = doc.page_count();
@@ -555,10 +696,13 @@ impl GlimtApp {
             strings::with_shortcut(text, &ui.ctx().format_shortcut(shortcut))
         };
         ui.add_space(12.0);
-        for (mode, text, shortcut) in [
+        // In a narrow window the shortcuts remain.
+        let fits = [
             (Fit::Page, strings::FIT_PAGE, &FIT_PAGE),
             (Fit::Width, strings::FIT_WIDTH, &FIT_WIDTH),
-        ] {
+        ];
+        let shown = if ui.available_width() < 400.0 { 0 } else { 2 };
+        for (mode, text, shortcut) in fits.into_iter().take(shown) {
             let button = ui
                 .selectable_label(fit == mode, text)
                 .on_hover_text(hint(ui, text, shortcut));
@@ -643,13 +787,24 @@ impl GlimtApp {
         let ctx = ui.ctx().clone();
         let area = ui.max_rect();
         if let Some(mut doc) = self.opening.take() {
-            doc.update(&ctx, area);
-            if doc.is_ready(&ctx) {
+            let shown = self.opening_shown;
+            if shown {
+                doc.update(&ctx, area);
+            }
+            if !shown && doc.view.is_some() {
+                // Opened but not rendered until the reader goes there.
+                let first = self.tabs.len() == 0;
+                self.tabs.add(doc, false);
+                if first {
+                    self.tab_changed(&ctx);
+                }
+                ctx.request_repaint();
+            } else if shown && doc.is_ready(&ctx) {
                 let search = self.opts.smoke_search.take();
                 if let Some(text) = &search {
                     doc.search.input.clone_from(text);
                 }
-                self.tabs.add(doc);
+                self.tabs.add(doc, true);
                 self.tab_changed(&ctx);
                 if search.is_some() {
                     self.set_panel(Some(Panel::Search));
@@ -684,7 +839,7 @@ impl GlimtApp {
                 doc.interact(ui, area, !modal_open);
             }
             doc.update(&ctx, area);
-            doc.paint(ui, area);
+            doc.paint(ui, area, &self.look);
             if let Some(uri) = doc.leave.take() {
                 self.leaving = Some(match Address::new(&uri) {
                     Some(address) => Leaving::Ask(address),
@@ -701,22 +856,117 @@ impl GlimtApp {
                 }
             }
         } else if self.error.is_none() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.4);
-                ui.label(medium(strings::EMPTY_TITLE, 20.0));
-                ui.add_space(6.0);
-                let shortcut = ctx.format_shortcut(&OPEN_SHORTCUT);
-                ui.label(RichText::new(strings::empty_hint(&shortcut)).weak());
-            });
+            self.empty(ui);
         }
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             ui.painter().rect_stroke(
                 ui.max_rect().shrink(4.0),
                 6.0,
-                Stroke::new(2.0, ACCENT),
+                Stroke::new(2.0, theme::accent(ui.visuals())),
                 StrokeKind::Inside,
             );
+        }
+    }
+
+    /// What is shown when no file is open.
+    fn empty(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let (mut chosen, mut reopen) = (None, false);
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.25);
+            if !self.held_back.is_empty() {
+                ui.label(medium(strings::RESTORE_TITLE, 16.0));
+                ui.add_space(4.0);
+                ui.label(strings::RESTORE_TEXT);
+                ui.add_space(8.0);
+                reopen = ui.button(strings::RESTORE_BUTTON).clicked();
+                ui.add_space(32.0);
+            }
+            ui.label(medium(strings::EMPTY_TITLE, 20.0));
+            ui.add_space(6.0);
+            let shortcut = ctx.format_shortcut(&OPEN_SHORTCUT);
+            ui.label(RichText::new(strings::empty_hint(&shortcut)).weak());
+            let files = &self.store.state.files;
+            if !files.is_empty() {
+                ui.add_space(28.0);
+                ui.label(RichText::new(strings::RECENT).weak());
+                ui.add_space(4.0);
+                for file in files.iter().take(RECENT) {
+                    let path = std::path::Path::new(&file.path);
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    let button = egui::Button::new(name.to_string_lossy()).truncate();
+                    let size = egui::vec2(ui.available_width().min(420.0), 26.0);
+                    let button = ui.add_sized(size, button.frame_when_inactive(false));
+                    if button.on_hover_text(&file.path).clicked() {
+                        chosen = Some(path.to_path_buf());
+                    }
+                }
+            }
+        });
+        if reopen {
+            let tabs = std::mem::take(&mut self.held_back);
+            self.reopen(&tabs, 0, true);
+            self.open_next(&ctx);
+        } else if let Some(path) = chosen {
+            self.receive(vec![path], &ctx);
+        }
+    }
+
+    /// Notes what is to be remembered, and saves it when it is time.
+    fn remember(&mut self, ctx: &egui::Context) {
+        if let Some(doc) = self.tabs.current() {
+            if let (Some(path), Some(stamp), Some(view)) = (doc.path.to_str(), doc.stamp, &doc.view)
+            {
+                self.store.remember(path, stamp, view.reading_place());
+            }
+        }
+        if self.tabs.len() > 0 {
+            self.held_back.clear();
+        }
+        if !self.held_back.is_empty() {
+            // Another chance the next time.
+            self.store.state.tabs.clone_from(&self.held_back);
+        } else if !self.is_restoring() {
+            // Until all tabs are back, the old list is the one to keep.
+            let state = &mut self.store.state;
+            let open = || self.tabs.iter().filter_map(|d| d.path.to_str());
+            if !state.tabs.iter().map(String::as_str).eq(open()) {
+                state.tabs = open().map(str::to_owned).collect();
+            }
+            state.active = self.tabs.active();
+            if state.restoring {
+                let restored = *self.restored.get_or_insert_with(Instant::now);
+                match RESTORE_TRIAL.checked_sub(restored.elapsed()) {
+                    Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
+                    _ => state.restoring = false,
+                }
+            }
+        }
+        let state = &mut self.store.state;
+        if self.panel != Some(Panel::Search) {
+            state.panel = self.panel;
+        }
+        ctx.input(|i| {
+            let v = i.viewport();
+            let on = |flag: Option<bool>| flag == Some(true);
+            if on(v.minimized) || on(v.fullscreen) {
+                return;
+            }
+            let maximized = on(v.maximized);
+            if let (true, Some(window)) = (maximized, &mut state.window) {
+                // The size to go back to stays.
+                window.maximized = true;
+            } else if let (Some(inner), Some(outer)) = (v.inner_rect, v.outer_rect) {
+                state.window = Some(Window {
+                    position: Some(outer.min.round()),
+                    size: inner.size().round(),
+                    maximized,
+                });
+            }
+        });
+        if let Some(wait) = self.store.save() {
+            ctx.request_repaint_after(wait);
         }
     }
 
@@ -819,9 +1069,9 @@ impl GlimtApp {
         let mut close = false;
         let modal = modal(ctx, "open-error").show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(medium(&strings::open_failed_title(&error.file), 16.0));
+            ui.label(medium(&error.title, 16.0));
             ui.add_space(6.0);
-            ui.label(error.message);
+            ui.label(&error.message);
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = ui.button(strings::OK).clicked();
@@ -838,6 +1088,16 @@ impl eframe::App for GlimtApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.timing(&ctx);
+        if self.frames == 1 {
+            rescue_window(frame, &ctx);
+        }
+        self.look.mode = self.store.state.pages.unwrap_or({
+            if ctx.theme() == egui::Theme::Dark {
+                PageMode::Inverted
+            } else {
+                PageMode::Normal
+            }
+        });
         self.collect_files(&ctx);
         self.poll_documents(&ctx);
 
@@ -861,6 +1121,42 @@ impl eframe::App for GlimtApp {
         self.password_modal(&ctx);
         self.link_modal(&ctx);
         self.error_modal(&ctx);
+        self.remember(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        // An orderly end, however soon.
+        self.store.state.restoring = false;
+        self.store.finish();
+    }
+}
+
+/// Centres the window if its remembered place is on a screen that is gone.
+fn rescue_window(frame: &eframe::Frame, ctx: &egui::Context) {
+    let Some(window) = frame.winit_window() else {
+        return;
+    };
+    let Ok(at) = window.outer_position() else {
+        return;
+    };
+    let size = window.outer_size();
+    // The middle of the title bar, by which a window is moved.
+    let x = i64::from(at.x) + i64::from(size.width) / 2;
+    let y = i64::from(at.y) + 10;
+    let seen = window.available_monitors().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        let (left, top) = (i64::from(p.x), i64::from(p.y));
+        (left..left + i64::from(s.width)).contains(&x)
+            && (top..top + i64::from(s.height)).contains(&y)
+    });
+    let monitors = window.available_monitors().count();
+    if !seen && monitors > 0 && !window.is_maximized() {
+        if let Some(center) = ctx.input(|i| i.viewport().monitor_size) {
+            let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+            let at = (center - egui::vec2(size.width, size.height)) / 2.0;
+            let at = at.max(egui::Vec2::ZERO).to_pos2();
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+        }
     }
 }
 
@@ -917,6 +1213,10 @@ mod tests {
 
     impl Harness {
         fn new(files: Vec<PathBuf>) -> Self {
+            Self::with_store(files, Store::off())
+        }
+
+        fn with_store(files: Vec<PathBuf>, store: Store) -> Self {
             let ctx = egui::Context::default();
             let opts = LaunchOptions {
                 started: Instant::now(),
@@ -928,10 +1228,11 @@ mod tests {
                 measure_scroll: false,
                 measure_tabs: false,
                 smoke_panel: None,
+                smoke_look: None,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-            let app = GlimtApp::new(&cc, opts);
+            let app = GlimtApp::new(&cc, opts, store);
             Self {
                 ctx,
                 frame: eframe::Frame::_new_kittest(),
@@ -1525,5 +1826,166 @@ mod tests {
         assert!(!h.doc().search.open);
         h.shortcut(Modifiers::COMMAND, Key::B);
         assert_eq!(h.app.panel, None);
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let name = format!("glimt-app-{}-{name}", std::process::id());
+            Self(std::env::temp_dir().join(name))
+        }
+
+        fn store(&self) -> Store {
+            Store::open_in(&self.0, true)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_session_comes_back() {
+        let dir = Dir::new("session");
+        let files: Vec<_> = ["s1", "s2", "s3"].map(|n| Pages::new(n, 30)).into();
+        let paths: Vec<_> = files.iter().map(|f| f.0.clone()).collect();
+        let mut h = Harness::with_store(paths.clone(), dir.store());
+        until_tabs(&mut h, 3);
+        let all = names(&mut h.app);
+        h.shortcut(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
+        let doc = h.app.tabs.current_mut().unwrap();
+        doc.go_to_page(20);
+        doc.zoom_to(1.7);
+        h.app.set_panel(Some(Panel::Outline));
+        h.app.store.state.theme = ThemePreference::Dark;
+        h.step(|_| {});
+        eframe::App::on_exit(&mut h.app);
+        drop(h);
+
+        let mut h = Harness::with_store(Vec::new(), dir.store());
+        h.until("active tab", |a| a.tabs.current().is_some());
+        assert_eq!(h.doc().name, all[1], "the active one is opened first");
+        until_tabs(&mut h, 3);
+        assert_eq!((names(&mut h.app), h.app.tabs.active()), (all.clone(), 1));
+        assert_eq!(h.view().current_page(), 20);
+        assert!((h.view().zoom() - 1.7).abs() < 1e-9);
+        assert_eq!(h.app.panel, Some(Panel::Outline));
+        assert_eq!(h.ctx.theme(), egui::Theme::Dark);
+        assert_eq!(h.app.look.mode, PageMode::Inverted);
+        // The others are not rendered until they are shown.
+        assert_eq!(h.app.tabs.iter().next().unwrap().texture_bytes(), 0);
+        h.shortcut(Modifiers::CTRL, Key::Tab);
+        h.until_sharp();
+        assert_eq!(h.view().current_page(), 0);
+        eframe::App::on_exit(&mut h.app);
+        drop(h);
+
+        // A file given at the start is what is shown. One tab's file is
+        // gone, another has changed.
+        std::fs::remove_file(&paths[0]).unwrap();
+        let mut data = std::fs::read(&paths[1]).unwrap();
+        data.extend(b"\n% changed\n");
+        std::fs::write(&paths[1], data).unwrap();
+        let new = Pages::new("s4", 3);
+        let mut h = Harness::with_store(vec![new.0.clone()], dir.store());
+        h.until("lost", |a| a.error.is_some());
+        assert_eq!(h.app.tabs.len(), 3);
+        assert!(h.doc().name.ends_with("-s4.pdf"));
+        assert!(h.app.error.as_ref().unwrap().message.contains("-s1.pdf"));
+        h.key(Key::Enter);
+        h.app.tab_action(TabAction::Select(0), &h.ctx.clone());
+        h.until_sharp();
+        assert_eq!(h.doc().name, all[1]);
+        assert_eq!(h.view().current_page(), 0, "another version of the file");
+    }
+
+    #[test]
+    fn a_crash_while_reopening_is_not_repeated() {
+        let dir = Dir::new("crash");
+        let file = Pages::new("crash", 3);
+        let mut store = dir.store();
+        store.state.tabs = vec![file.0.to_str().unwrap().into()];
+        // As left behind by a run that never got further.
+        store.state.restoring = true;
+        store.finish();
+
+        let mut h = Harness::with_store(Vec::new(), dir.store());
+        for _ in 0..20 {
+            h.step(|_| {});
+        }
+        assert!(h.app.opening.is_none() && h.app.tabs.len() == 0);
+        assert_eq!(h.app.held_back.len(), 1);
+        eframe::App::on_exit(&mut h.app);
+        drop(h);
+
+        // Reopened when asked for; the mark is there until it went well.
+        let mut h = Harness::with_store(Vec::new(), dir.store());
+        until_tabs(&mut h, 1);
+        h.step(|_| {});
+        assert!(h.app.store.state.restoring);
+        assert!(h.app.held_back.is_empty());
+    }
+
+    #[test]
+    fn page_modes_follow_the_theme_unless_chosen() {
+        let mut h = Harness::new(vec![plain()]);
+        until_tabs(&mut h, 1);
+        for (theme, pages, expected) in [
+            (ThemePreference::Light, None, PageMode::Normal),
+            (ThemePreference::Dark, None, PageMode::Inverted),
+            (
+                ThemePreference::Dark,
+                Some(PageMode::Sepia),
+                PageMode::Sepia,
+            ),
+            (
+                ThemePreference::Light,
+                Some(PageMode::Inverted),
+                PageMode::Inverted,
+            ),
+        ] {
+            h.ctx.set_theme(theme);
+            h.app.store.state.pages = pages;
+            let before = h.doc().texture_bytes();
+            h.step(|_| {});
+            h.step(|_| {});
+            assert_eq!(h.app.look.mode, expected);
+            // Nothing is rendered again.
+            assert_eq!(h.doc().quality, Quality::Sharp);
+            assert_eq!(h.doc().texture_bytes(), before);
+        }
+    }
+
+    #[test]
+    fn every_choice_in_the_look_menu_works() {
+        let mut h = Harness::new(Vec::new());
+        h.step(|_| {});
+        let mut seen = Vec::new();
+        // Beside "Öppna…"; then down through the open menu.
+        for y in (44..300).step_by(8) {
+            h.click(egui::pos2(110.0, 20.0));
+            h.step(|_| {});
+            h.click(egui::pos2(110.0, y as f32));
+            h.step(|_| {});
+            let state = &h.app.store.state;
+            assert_eq!(h.ctx.options(|o| o.theme_preference), state.theme);
+            let now = (state.pages, state.theme);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            h.key(Key::Escape);
+        }
+        for pages in [PageMode::Normal, PageMode::Inverted, PageMode::Sepia] {
+            assert!(
+                seen.iter().any(|s| s.0 == Some(pages)),
+                "{pages:?}: {seen:?}"
+            );
+        }
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            assert!(seen.iter().any(|s| s.1 == theme), "{theme:?}: {seen:?}");
+        }
     }
 }

@@ -1,20 +1,21 @@
 //! UI-side state of one document: its worker, the reading view, the tile
 //! cache and the password prompt.
 
-use crate::app::ACCENT;
+use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
 use crate::search::{Action, Search};
 use crate::selection::{Drag, Selection, Unit};
 use crate::strings;
 use crate::texts::Texts;
-use crate::tiles::{self, TileCache, PAPER};
-use crate::view::{Fit, Placed, View, ACTUAL_SIZE};
+use crate::tiles::{self, TileCache};
+use crate::view::{Fit, Place, Placed, View, ACTUAL_SIZE};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Shape,
     Stroke, Vec2,
 };
 use glimt_core::{
-    Action as Target, DocumentWorker, EngineError, Event, Link, MuPdfEngine, Quad, RenderJob,
+    Action as Target, Area, DocumentWorker, EngineError, Event, FileStamp, Link, MuPdfEngine, Quad,
+    RenderJob,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ const STILL: Duration = Duration::from_millis(60);
 const MULTI_CLICK: f64 = 0.4;
 /// Moving the pointer further than this is dragging, not clicking.
 const CLICK_RADIUS: f32 = 4.0;
+/// Amber, like the accent. Marks matches on the pages.
+const MATCH: Color32 = Color32::from_rgb(0xE8, 0xA3, 0x3D);
 /// Selected text. Not the accent colour, which marks matches.
 const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(0x4A, 0x78, 0xB8, 0x55);
 /// Points per press of an arrow key.
@@ -87,6 +90,13 @@ pub struct Document {
     pub path: PathBuf,
     pub name: String,
     pub requested: Instant,
+    /// Its place among the tabs of the last session, if it comes from there.
+    pub slot: Option<usize>,
+    /// Tells this version of the file from others. Known once opened.
+    pub stamp: Option<FileStamp>,
+    /// Where the reader was the last time, in that version of the file.
+    /// Until the reader moves, since page sizes may still change.
+    pub resume: Option<(FileStamp, Place)>,
     pub view: Option<View>,
     pub password: Option<PasswordPrompt>,
     pub timing: OpenTiming,
@@ -114,6 +124,8 @@ pub struct Document {
     opened: Option<Instant>,
     cache: TileCache,
     failed: HashSet<usize>,
+    /// Pictures that are not to be inverted, on the pages that have any.
+    pictures: HashMap<usize, Vec<Area>>,
     /// The jobs last sent to the worker.
     wanted: Vec<RenderJob>,
     /// Pixels per PDF point that tiles are rendered for. Follows the zoom
@@ -144,6 +156,9 @@ impl Document {
             name: file_name(&path),
             path,
             requested,
+            slot: None,
+            stamp: None,
+            resume: None,
             view: None,
             password: None,
             timing: OpenTiming::default(),
@@ -165,6 +180,7 @@ impl Document {
             opened: None,
             cache: TileCache::default(),
             failed: HashSet::new(),
+            pictures: HashMap::new(),
             wanted: Vec::new(),
             scale: None,
             old_scale: None,
@@ -197,20 +213,42 @@ impl Document {
                     page_count,
                     first_size,
                     took,
+                    stamp,
                 } => {
                     self.password = None;
                     self.opened = Some(Instant::now());
                     self.timing.open = took;
-                    self.view = Some(View::new(page_count, first_size));
+                    self.stamp = stamp;
+                    // A changed file starts from the beginning.
+                    self.resume = self.resume.filter(|(s, _)| Some(*s) == stamp);
+                    let view = self.view.insert(View::new(page_count, first_size));
+                    if let Some((_, place)) = self.resume {
+                        view.restore(place);
+                    }
                 }
                 Event::Sizes { first, sizes } => {
                     if let Some(view) = &mut self.view {
                         view.set_sizes(first, &sizes);
+                        if let Some((_, place)) = self.resume {
+                            view.restore(place);
+                            // The sizes that matter are known now.
+                            if place.page < first + sizes.len() {
+                                self.resume = None;
+                            }
+                        }
                     }
                 }
                 Event::Rendered { job, image, .. } => {
                     uploaded += tiles::bytes(&job);
                     self.cache.insert(ctx, job, &image);
+                }
+                Event::Pictures { page, areas } => {
+                    if let Some(view) = &self.view {
+                        let areas = look::keep_pictures(areas, view.size(page));
+                        if !areas.is_empty() {
+                            self.pictures.insert(page, areas);
+                        }
+                    }
                 }
                 Event::PageFailed { page, error } => {
                     eprintln!(
@@ -276,14 +314,21 @@ impl Document {
         self.cache.bytes()
     }
 
+    /// Pictures on a page that keep their colours when it is inverted.
+    pub fn pictures(&self, page: usize) -> &[Area] {
+        self.pictures.get(&page).map_or(&[], Vec::as_slice)
+    }
+
     pub fn go_to_page(&mut self, page: usize) {
         self.glide = 0.0;
+        self.resume = None;
         if let Some(view) = &mut self.view {
             view.go_to_page(page);
         }
     }
 
     pub fn set_fit(&mut self, fit: Fit) {
+        self.resume = None;
         if let Some(view) = &mut self.view {
             view.set_fit(fit);
         }
@@ -320,6 +365,7 @@ impl Document {
             return;
         };
         self.glide = 0.0;
+        self.resume = None;
         let all = quads
             .iter()
             .map(Quad::bounds)
@@ -335,6 +381,7 @@ impl Document {
             Target::Page { page, y: None } => self.go_to_page(page),
             Target::Page { page, y: Some(y) } => {
                 self.glide = 0.0;
+                self.resume = None;
                 if let Some(view) = &mut self.view {
                     view.go_to_place(page, y);
                 }
@@ -583,6 +630,7 @@ impl Document {
 
     /// Zooms around the middle of the window.
     pub fn zoom_to(&mut self, zoom: f64) {
+        self.resume = None;
         if let Some(view) = &mut self.view {
             view.zoom_at(zoom, view.viewport() / 2.0);
         }
@@ -604,6 +652,7 @@ impl Document {
             self.point(ui, area);
         }
         let Some(view) = &mut self.view else { return };
+        let before = view.y();
         let (hover, scroll, zoom, dt) = ui.input(|i| {
             (
                 i.pointer.hover_pos().filter(|p| area.contains(*p)),
@@ -683,6 +732,9 @@ impl Document {
         }
         if let Some(x) = scrollbar(ui, area, false, view.x(), view.max_x(), thumbs) {
             view.scroll_to_x(x);
+        }
+        if view.y() != before {
+            self.resume = None;
         }
     }
 
@@ -852,28 +904,37 @@ impl Document {
     }
 
     /// Paints the visible pages in `area`.
-    pub fn paint(&self, ui: &egui::Ui, area: Rect) {
+    pub fn paint(&self, ui: &egui::Ui, area: Rect, look: &Look) {
         let (Some(view), Some(scale)) = (&self.view, self.scale) else {
             return;
         };
         let ppp = f64::from(ui.ctx().pixels_per_point());
         let painter = ui.painter_at(area);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let steady = self.pending.is_none();
+        let texture = |job: &RenderJob| self.cache.texture(job).filter(|t| look.has(*t));
+        let edge = if ui.visuals().dark_mode {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        } else {
+            Color32::from_black_alpha(48)
+        };
 
         for page in view.visible() {
             let size = view.size(page);
             let placed = view.place(page);
             let frame = page_frame(area, placed, ppp);
-            painter.rect_filled(frame.expand(1.0), 0.0, Color32::from_black_alpha(48));
-            painter.rect_filled(frame, 0.0, PAPER);
+            painter.rect_filled(frame.expand(1.0), 0.0, edge);
+            painter.rect_filled(frame, 0.0, look.paper());
             if self.failed.contains(&page) {
                 painter.text(
                     frame.intersect(area).center(),
                     Align2::CENTER_CENTER,
                     strings::PAGE_FAILED,
                     FontId::proportional(14.0),
-                    Color32::from_gray(96),
+                    Color32::from_gray(if look.mode == PageMode::Inverted {
+                        170
+                    } else {
+                        90
+                    }),
                 );
                 continue;
             }
@@ -885,7 +946,7 @@ impl Document {
                 let y = (-placed.y * k, (f64::from(area.height()) - placed.y) * k);
                 tiles::grid(whole, x, y).map(move |t| (whole, RenderJob::new(page, scale, t)))
             };
-            let complete = steady && layer(scale).all(|(_, j)| self.cache.texture(&j).is_some());
+            let complete = steady && layer(scale).all(|(_, j)| texture(&j).is_some());
             let mut layers = Vec::new();
             if !complete {
                 let preview = tiles::preview(page, size);
@@ -893,18 +954,21 @@ impl Document {
                 layers.extend(self.old_scale.into_iter().flat_map(&layer));
             }
             layers.extend(layer(scale));
+            let mut tiles = Vec::new();
             for (whole, job) in layers {
-                if let Some(texture) = self.cache.texture(&job) {
+                if let Some(texture) = texture(&job) {
                     let exact = steady && job.scale() == scale;
                     let rect = tile_rect(frame, whole, job.area, exact.then_some(ppp));
-                    painter.image(texture, rect, uv, Color32::WHITE);
+                    tiles.push((texture, rect));
+                } else if self.cache.texture(&job).is_some() {
+                    // Uploaded after this frame.
+                    ui.ctx().request_repaint();
                 }
             }
-            self.paint_marks(
-                &painter.with_clip_rect(frame.intersect(area)),
-                page,
-                frame.min,
-            );
+            let (pictures, zoom) = (self.pictures(page), view.zoom() as f32);
+            look.draw(&painter, &tiles, frame, pictures, zoom);
+            let painter = painter.with_clip_rect(frame.intersect(area));
+            self.paint_marks(&painter, page, frame.min, look.mode);
         }
         for (thumb, color) in &self.thumbs {
             painter.rect_filled(*thumb, CornerRadius::same(4), *color);
@@ -915,7 +979,13 @@ impl Document {
 impl Document {
     /// Marks the selection and the matches on a page whose corner is at
     /// `corner`.
-    fn paint_marks(&self, painter: &egui::Painter, page: usize, corner: egui::Pos2) {
+    fn paint_marks(
+        &self,
+        painter: &egui::Painter,
+        page: usize,
+        corner: egui::Pos2,
+        mode: PageMode,
+    ) {
         let Some(view) = &self.view else { return };
         let zoom = view.zoom() as f32;
         let selected = self.selection.and_then(|s| s.on_page(page));
@@ -927,14 +997,16 @@ impl Document {
         }
         for (quad, chosen) in self.search.marks(page, &self.texts) {
             let points = quad.0.map(|(x, y)| corner + vec2(x, y) * zoom).to_vec();
-            // Light enough that black text keeps its contrast.
+            // Faint enough that the text keeps its contrast.
             let (fill, stroke) = if chosen {
-                (
-                    ACCENT.gamma_multiply(0.4),
-                    Stroke::new(2.0, Color32::from_rgb(0x9A, 0x5B, 0x00)),
-                )
+                let edge = if mode == PageMode::Inverted {
+                    MATCH
+                } else {
+                    Color32::from_rgb(0x9A, 0x5B, 0x00)
+                };
+                (MATCH.gamma_multiply(0.4), Stroke::new(2.0, edge))
             } else {
-                (ACCENT.gamma_multiply(0.3), Stroke::NONE)
+                (MATCH.gamma_multiply(0.3), Stroke::NONE)
             };
             painter.add(Shape::convex_polygon(points, fill, stroke));
         }

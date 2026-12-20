@@ -3,7 +3,7 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
+    Area, EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
     PreparedPage, Quad, RgbaImage, Source,
 };
 use crate::mupdf_raw as raw;
@@ -237,5 +237,22 @@ impl PreparedPage for MuPdfPage {
         }
         raw::limit_store();
         Ok(out)
+    }
+
+    fn pictures(&self) -> Result<Vec<Area>, EngineError> {
+        let page = self
+            .list
+            .to_text_page(TextPageFlags::CLIP | TextPageFlags::PRESERVE_IMAGES)
+            .map_err(render_error)?;
+        let (x, y) = self.origin;
+        let areas = page
+            .blocks()
+            .filter(|b| b.ctm().is_some())
+            .map(|b| b.bounds())
+            .map(|r| (r.x0 - x, r.y0 - y, r.x1 - x, r.y1 - y))
+            .filter(|(l, t, r, b)| l < r && t < b)
+            .collect();
+        raw::limit_store();
+        Ok(areas)
     }
 }
