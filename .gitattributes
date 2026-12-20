@@ -1,1 +1,3 @@
 *.pdf binary
+# Byte for byte as published, see vendor/mupdf-sys.patch.
+vendor/** -text linguist-vendored

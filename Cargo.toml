@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/glimt-core", "crates/glimt-app"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -15,6 +16,12 @@ mupdf-sys = { version = "=0.8.0", default-features = false }
 # NFKC for search, so that "ﬁ" matches "fi" (D-015).
 unicode-normalization = "0.1.26"
 eframe = { version = "0.38.1", default-features = false }
+
+# mupdf-sys as published, plus vendor/mupdf-sys.patch: a fix for a heap overflow
+# in OpenJPEG, and a limit for memory use (D-021). Checked by
+# scripts/check-vendor.sh.
+[patch.crates-io]
+mupdf-sys = { path = "vendor/mupdf-sys" }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

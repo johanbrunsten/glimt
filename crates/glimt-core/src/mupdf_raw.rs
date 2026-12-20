@@ -15,6 +15,7 @@ use mupdf_sys as sys;
 use std::ffi::{c_char, CStr};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 
 /// MuPDF's cache of decoded images and fonts may hold 256 MB, fixed by the
 /// `mupdf` crate. It is shrunk to this share of that (64 MB) after each job.
@@ -65,8 +66,13 @@ impl AbortFlag {
     }
 }
 
+/// The longest a page may take to interpret, or a part of it to draw. Some
+/// damaged files never finish; the others must not wait for them for ever.
+const TIME_LIMIT: Duration = Duration::from_secs(30);
+
 /// Runs `job` with a cookie through which `cancel` stops MuPDF. A cancelled
-/// job gives [`EngineError::Cancelled`], whatever it returned.
+/// job gives [`EngineError::Cancelled`], whatever it returned, and one that
+/// reaches [`TIME_LIMIT`] an error.
 pub fn with_cookie<T>(
     cancel: &CancelToken,
     job: impl FnOnce(&Cookie) -> Result<T, EngineError>,
@@ -76,9 +82,14 @@ pub fn with_cookie<T>(
     // reads `abort`, as a plain int; its API documents setting it from
     // another thread.
     let flag = AbortFlag(unsafe { &raw const (*raw_cookie(&cookie)).abort }.cast());
-    let result = cancel.with_hook(move || flag.set(), || job(&cookie));
+    let result = cancel.with_limit(TIME_LIMIT, || {
+        cancel.with_hook(move || flag.set(), || job(&cookie))
+    });
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
+    }
+    if cancel.is_expired() {
+        return Err(EngineError::Render("takes too long".into()));
     }
     result
 }
