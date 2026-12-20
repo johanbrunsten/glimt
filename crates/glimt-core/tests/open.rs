@@ -51,11 +51,12 @@ fn job(page: usize, scale: f32, width: u32, height: u32) -> RenderJob {
     RenderJob::new(page, scale, area)
 }
 
-/// The next event other than page sizes.
+/// The next event other than page sizes and the finished index, which come
+/// at any time.
 fn next(w: &DocumentWorker) -> Event {
     loop {
         match w.wait_event(Duration::from_secs(30)) {
-            Some(Event::Sizes { .. }) => {}
+            Some(Event::Sizes { .. } | Event::Indexed { .. }) => {}
             Some(event) => return event,
             None => panic!("worker sent no event"),
         }
