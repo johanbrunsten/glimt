@@ -1,0 +1,62 @@
+%PDF-1.5
+%âãÏÓ
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Length 215 >>
+stream
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CMapName /Glimt def /CMapType 2 def
+1 begincodespacerange <00> <ff> endcodespacerange
+2 beginbfchar <01> <fb01> <02> <0061030a> endbfchar
+endcmap end end
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [1 /fi /aring] >> /ToUnicode 4 0 R >>
+endobj
+6 0 obj
+<< /Length 279 >>
+stream
+BT /F 12 Tf 16 TL 60 700 Td
+(Avloppsvatten leds till pumpstationen.) Tj T*
+(Åtgärder för översyn av avlopps-) Tj T*
+(vatten skickas med e-) Tj T*
+(post till får och far.) Tj T*
+(En ) Tj /S 12 Tf (\001) Tj /F 12 Tf (nansiering för v) Tj /S 12 Tf (\002) Tj /F 12 Tf (r del.) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /S 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /S 5 0 R >> >> /Contents 6 0 R /Rotate 90 >>
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R /S 5 0 R >> >> /Contents 6 0 R /CropBox [40 600 400 760] >>
+endobj
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 8 0 R 9 0 R] /Count 3 >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000001294 00000 n 
+0000001343 00000 n 
+0000000015 00000 n 
+0000000112 00000 n 
+0000000378 00000 n 
+0000000525 00000 n 
+0000000855 00000 n 
+0000000989 00000 n 
+0000001134 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1412
+%%EOF

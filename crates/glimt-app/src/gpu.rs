@@ -21,8 +21,8 @@ pub fn configuration(force_software: bool) -> WgpuConfiguration {
         select_adapter(adapters, surface, force_software)
     }));
     if cfg!(windows) {
-        // The default reserves memory in large blocks. Measured with WARP,
-        // this lowers the peak from 826 to 483 MB (D-014).
+        // The default reserves memory in large blocks. This lowered the peak
+        // in one comparison with WARP, but not reliably (D-014).
         let default = setup.device_descriptor.clone();
         setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
             memory_hints: wgpu::MemoryHints::MemoryUsage,

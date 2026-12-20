@@ -3,7 +3,8 @@
 
 use crate::document::{Document, OpenTiming, Quality};
 use eframe::egui::{self, ColorImage, ViewportCommand};
-use std::path::PathBuf;
+use glimt_core::{DocumentWorker, Event, MuPdfEngine, Query};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// `--measure-open N`: opens one file repeatedly in a running window.
@@ -176,6 +177,88 @@ impl ScrollTest {
             ..Self::default()
         };
     }
+}
+
+/// `--measure-search`: times the index and the search, without a window.
+pub fn search(path: &Path, text: &str) -> Result<(), String> {
+    const RUNS: usize = 20;
+    let query = |text: &str| Query::new(text, false).ok_or("nothing to search for");
+    let wait = |worker: &DocumentWorker| {
+        worker
+            .wait_event(Duration::from_secs(300))
+            .ok_or("timed out".to_owned())
+    };
+    let open = || -> Result<(DocumentWorker, usize), String> {
+        let worker = DocumentWorker::spawn(MuPdfEngine, path.to_path_buf(), || {})
+            .map_err(|e| e.to_string())?;
+        loop {
+            match wait(&worker)? {
+                Event::Opened { page_count, .. } => return Ok((worker, page_count)),
+                Event::Failed(e) => return Err(e.to_string()),
+                Event::NeedsPassword { .. } => return Err("needs a password".into()),
+                _ => {}
+            }
+        }
+    };
+
+    // The search starts as soon as the file is open: nothing is indexed.
+    let mut first = Vec::new();
+    for _ in 0..5 {
+        let (worker, _) = open()?;
+        let started = Instant::now();
+        worker.search(Some(query(text)?), 0);
+        loop {
+            if let Event::Search(progress) = wait(&worker)? {
+                if !progress.found.is_empty() {
+                    first.push(ms(started.elapsed()));
+                }
+                if progress.finished || !progress.found.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some((_, median, max)) = summary(&first) {
+        println!("first_hit median={median:.1} ms max={max:.1}");
+    }
+
+    let (worker, pages) = open()?;
+    loop {
+        if let Event::Indexed { took, text, memory } = wait(&worker)? {
+            println!(
+                "index took={:.1} ms pages={pages} pages_per_s={:.0} text_kb={} memory_kb={}",
+                ms(took),
+                pages as f64 / took.as_secs_f64(),
+                text / 1024,
+                memory / 1024
+            );
+            break;
+        }
+    }
+    // "e" is about as common as it gets.
+    for (name, text) in [("search", text), ("search_common", "e")] {
+        let (mut times, mut hits) = (Vec::new(), 0);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            let id = worker.search(Some(query(text)?), 0);
+            hits = 0;
+            loop {
+                if let Event::Search(progress) = wait(&worker)? {
+                    if progress.id == id {
+                        hits += progress.found.iter().map(|p| p.hits.len()).sum::<usize>();
+                        if progress.finished {
+                            break;
+                        }
+                    }
+                }
+            }
+            times.push(ms(started.elapsed()));
+        }
+        if let Some((_, median, max)) = summary(&times) {
+            println!("{name} median={median:.2} ms max={max:.2} hits={hits} n={RUNS}");
+        }
+    }
+    Ok(())
 }
 
 fn percentile(values: &[f64], p: f64) -> f64 {

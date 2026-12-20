@@ -203,4 +203,61 @@ På batteri sjönk bildfrekvensen i vissa körningar till 47–62 fps för samma
 
 **Slutsats:** även ett nästan tomt fönster når bara 5,7 fps. Ingen av inställningarna ändrar farten märkbart. Vad som tar tiden är inte fastställt. Reservläget gör alltså att appen startar och visar rätt innehåll, men på en sådan maskin är den inte behaglig att läsa i.
 
+**Rättelse:** minnesvinsten bekräftades inte. När inställningen hade införts mätte CI 687–887 MB (`text-1000`: 760 MB), alltså inte 483 MB. Minnestaket på cirka 500 MB överskrids därför med programvarurendering, och orsaken är inte fastställd. Inställningen är kvar eftersom inget tyder på att den skadar.
+
 **Beslut:** `MemoryHints::MemoryUsage` på Windows. Effekten med riktig GPU är inte mätt. Farten optimeras inte vidare förrän den är mätt på riktig Windows-hårdvara och i en RDP-session, eftersom CI-maskinen kan vara missvisande. Om reservläget behöver bli snabbt är alternativen en CPU-renderare (avfärdad i D-002) eller att bara rita om det som ändrats.
+
+## D-015 Sökning (2026-12-19)
+
+**Beroende:** `unicode-normalization` 0.1.26 (MIT/Apache-2.0 och Unicode-3.0, drar in `tinyvec`) för NFKC. Godkänt av användaren. Cirka 130 kB i ett litet testprogram.
+
+**Index:** en rad per sida i minnet: texten som den utvanns, och en *vikt* kopia som söks (gemener, NFKC, ett mellanslag per blankföljd). En gles tabell översätter träffens plats tillbaka. Ingen teckenposition lagras för hela dokumentet; den hämtas för sidor nära skärmen när de har träffar. Text utanför sidans yta tas inte med, eftersom en sådan träff inte kan visas.
+
+**Trådar:** dokumenttråden tolkar sidor till indexet när ingen rendering pågår, eller genast om någon söker. En texttråd utvinner och viker. En söktråd söker igenom det som är klart och rapporterar minst var 8:e ms. Ny inmatning ersätter sökningen mellan två sidor.
+
+**Ordning:** sökningen börjar på den sida som visas och fortsätter runt slutet av dokumentet. Första träffen väljs först när alla sidor före den är genomsökta, så att vyn inte hoppar till fel ställe.
+
+**Bindestreck i radslut** utelämnas i den vikta texten, men platsen sparas. Ett bindestreck i sökordet får matcha en sådan plats. "Hela ord" godtar platsen som ordgräns, så "vatten" hittas i "avlopps-/vatten" även med "Hela ord". Mjuka bindestreck hör aldrig till ordet.
+
+**Tak:** 100 000 träffar per sökning. Räknaren visar då "100 000+".
+
+**Markering:** bärnsten med 30 % täckning, 40 % och kant för vald träff. egui kan inte multiplicera färger, så högre täckning bleker texten.
+
+**Diskcache:** behövs inte. Hela indexet byggs om på under en sekund.
+
+**Mätt** (M1 Pro, release, nätström, sökord "avloppsvatten", `--measure-search` och `scripts/bench.py`):
+
+| Fil | Textindex klart | Sidor/s | Indexets minne | Första träff direkt efter öppning | Sökning i hela filen |
+|---|---|---|---|---|---|
+| text-1000 | 399–431 ms | cirka 2 400 | 7,6 MB | 3 ms | 3,5–3,7 ms (12 482 träffar) |
+| text-1000-damaged | 519–568 ms | cirka 1 900 | 7,1 MB | 83–85 ms | 3,3–3,5 ms |
+| large-100mb (200 sidor) | 110–118 ms | cirka 1 800 | 1,2 MB | 2 ms | 0,5 ms |
+| mixed (300 sidor) | 64–77 ms | cirka 4 300 | 1,0 MB | 1 ms | 0,4–0,5 ms |
+| vector (20 sidor, nästan utan text) | 681–690 ms | 29 | – | – | – |
+
+Målen var första träff inom 200 ms och sökning i färdigt index inom 50 ms. Tiderna gäller bakgrundstrådarna; till det kommer upp till en bildruta innan träffen syns. "Textindex klart" är mätt utan fönster. Under läsning tar det längre, eftersom renderingen går före.
+
+Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oförändrade mot M2. Toppminnet för 100 MB-filerna var 457–491 MB. En körning med avstängd skärm gav 784 fps och 765 MB: utan skärmsynk hinner fler bildrutor köas. En annan gav 2 fps för `scan`, vilket inte återkom i tre omkörningar och inte är förklarat.
+
+## D-016 CI körs sällan (2026-12-20)
+
+**Problem:** repot var tillfälligt privat och de ingående Actions-minuterna tog slut. Samma kod kördes vid push, i PR:en och efter sammanslagning, och tre små Dependabot-PR:er gav sex fulla körningar.
+
+**Beslut:** CI körs på PR:er, vid versionstaggar och manuellt. Ändringar i enbart dokumentation startar inget. Dependabots PR:er får bara `cargo deny`. Benchmark körs vid taggar och manuellt med `bench=true`.
+
+**Följder:** `main` körs inte efter en sammanslagning, så PR:en måste vara uppdaterad mot `main` när den slås ihop. Fel på Windows syns först när PR:en öppnas. En PR kan bara återanvända byggcache från sig själv och från `main`; kör `gh workflow run CI --ref main` om cachen har gått ut, annars kan Windows-bygget ta upp till en timme. Repot ska vara publikt, eftersom vanliga GitHub-körare då är gratis.
+
+## D-017 Ordnad avslutning av dokumenttrådar (2026-12-20)
+
+**Problem:** på Windows kraschade processen (0xc0000005) när den avslutades medan ett stängt dokuments trådar fortfarande städade i MuPDF. Trolig mekanism: att återvända från `main` river C-biblioteket (statiskt länkat) medan trådarna använder det. Själva kraschplatsen är inte undersökt i avlusare.
+
+**Beslut:** `DocumentWorker` lämnar sin dokumenttråd till en lista när den stängs. `finish_threads(limit)` väntar in dem. Programmet väntar högst en sekund och avslutar sedan med `std::process::exit`, aldrig genom att återvända från `main`. Tester som använder en `DocumentWorker` väntar in trådarna på samma sätt.
+
+**Mätt** (Windows Server 2025 i CI, debugbygge, 40 körningar vardera):
+
+| Fall | Krascher före | Krascher efter |
+|---|---|---|
+| Testprogrammet `search` | 30 | 0 |
+| `--measure-search` | 35 | 0 |
+| Testprogrammet `open` | 0 | 0 |
+| Fönstret stängs efter första bildrutan, 1 000 sidor | 0 | 0 |

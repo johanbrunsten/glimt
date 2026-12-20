@@ -5,8 +5,7 @@
     scripts/make_corpus.py --fixtures  only the small files committed for
                                        `cargo test`
 
-Stdlib only and deterministic. M3 extends the corpus with ligatures and
-hyphenation for search.
+Stdlib only and deterministic.
 """
 
 import hashlib
@@ -174,6 +173,48 @@ def text_document(path, pages, encryption=None):
     pdf.close()
 
 
+def search_document(path):
+    """Ligatures, letters in two parts, line-end hyphens, å/ä/ö, rotation."""
+    pdf = Pdf(path)
+    to_unicode = pdf.stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapName /Glimt def /CMapType 2 def\n"
+        b"1 begincodespacerange <00> <ff> endcodespacerange\n"
+        b"2 beginbfchar <01> <fb01> <02> <0061030a> endbfchar\n"
+        b"endcmap end end"
+    )
+    special = pdf.allocate()
+    pdf.object(
+        special,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding "
+        b"<< /Type /Encoding /Differences [1 /fi /aring] >> /ToUnicode %d 0 R >>"
+        % to_unicode,
+    )
+    lines = (
+        "Avloppsvatten leds till pumpstationen.",
+        "Åtgärder för översyn av avlopps-",
+        "vatten skickas med e-",
+        "post till får och far.",
+    )
+    content = b"BT /F 12 Tf 16 TL 60 700 Td\n" + b"".join(
+        b"(%s) Tj T*\n" % line.encode("cp1252") for line in lines
+    )
+    # "finansiering" with a ligature, "vår" with a separate ring.
+    content += b"(En ) Tj /S 12 Tf (\\001) Tj /F 12 Tf (nansiering f\xf6r v) Tj "
+    content += b"/S 12 Tf (\\002) Tj /F 12 Tf (r del.) Tj ET\n"
+    contents = pdf.stream(content)
+    for extra in (b"", b"/Rotate 90 ", b"/CropBox [40 600 400 760] "):
+        number = pdf.allocate()
+        pdf.object(
+            number,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources "
+            b"<< /Font << /F 3 0 R /S %d 0 R >> >> /Contents %d 0 R %s>>"
+            % (special, contents, extra),
+        )
+        pdf.pages.append(number)
+    pdf.close()
+
+
 def large_document(path, pages=200, side=418):
     """About 100 MB: text plus one uncompressed image per page."""
     rng = random.Random(2)
@@ -281,6 +322,7 @@ def damaged_objects(source, dest):
 def main():
     # Password: glimt
     text_document(FIXTURES / "encrypted.pdf", 1, Encryption(b"glimt"))
+    search_document(FIXTURES / "search.pdf")
     if "--fixtures" in sys.argv[1:]:
         return
     text_document(CORPUS / "text-1000.pdf", 1000)

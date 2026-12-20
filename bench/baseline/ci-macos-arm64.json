@@ -1,0 +1,46 @@
+{
+ "text-1000": {
+  "first_page_ms": 65.9,
+  "memory_mb": 155.2838134765625,
+  "jump_ms": 49.5,
+  "scroll_fps": 58.7,
+  "scroll_late": 2.5,
+  "scroll_blank": 0.0,
+  "frame_cpu_p99_ms": 6.8,
+  "zoom_fps": 59.2
+ },
+ "large-100mb": {
+  "first_page_ms": 49.9,
+  "memory_mb": 175.47149658203125,
+  "jump_ms": 33.6,
+  "scroll_fps": 59.7,
+  "scroll_late": 0.4,
+  "scroll_blank": 0.0,
+  "frame_cpu_p99_ms": 6.0,
+  "zoom_fps": 59.4
+ },
+ "large-100mb-no-xref": {
+  "first_page_ms": 49.7,
+  "memory_mb": 170.19012451171875,
+  "jump_ms": 33.4,
+  "scroll_fps": 59.2,
+  "scroll_late": 1.7,
+  "scroll_blank": 0.0,
+  "frame_cpu_p99_ms": 6.0,
+  "zoom_fps": 59.2
+ },
+ "mixed": {
+  "first_page_ms": 66.4,
+  "memory_mb": 178.61187744140625,
+  "jump_ms": 33.1,
+  "scroll_fps": 59.7,
+  "scroll_late": 0.4,
+  "scroll_blank": 0.0,
+  "frame_cpu_p99_ms": 7.9,
+  "zoom_fps": 59.7
+ },
+ "vector": {
+  "first_page_ms": 284.3,
+  "memory_mb": 66.252197265625
+ }
+}

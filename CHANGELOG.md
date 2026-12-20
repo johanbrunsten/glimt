@@ -5,6 +5,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M3: sökning i hela dokumentet (Ctrl/Cmd+F) med träfflista, träffräknare, markering på sidan och "Hela ord". Träffar visas medan texten fortfarande läses in.
+- M3: sökningen hittar ligaturer, avstavade ord och å/ä/ö oavsett hur de är lagrade.
+- M3: `--measure-search`, och sökmått i `scripts/bench.py`.
 - M2: kontinuerlig scroll genom hela dokumentet, zoom 10–3200 %, "Anpassa bredd" och "Anpassa sida", sidnummer som går att redigera, rullningslister och kortkommandon.
 - M2: sidor renderas i rutor på flera trådar. Jobb som inte längre behövs avbryts, och en lågupplöst förhandsbild visas medan tunga sidor blir klara.
 - M2: benchmark-svit (`scripts/bench.py`, `--measure-scroll`) och större testkorpus.
@@ -12,6 +15,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - M1: lösenordsskyddade filer, och tydliga felmeddelanden för filer som saknas, är tomma, skadade, oläsbara eller inte är PDF.
 - M1: `--measure-open` och skript för syntetiska testfiler.
 - M0: projektskelett, tomt fönster (egui/wgpu, Metal/DX12 med WARP-reserv), MuPDF statiskt länkat, `--selftest`, CI för Windows x64 och macOS arm64, release-flöde för taggar.
+
+### Rättat
+- M3: på Windows kunde programmet krascha när det avslutades medan ett dokument höll på att stängas. Återskapat i tester och mätläge, inte vid vanlig fönsterstängning.
 
 ## [0.0.1-m0] - 2026-12-19
 

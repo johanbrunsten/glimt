@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark Glimt: opening, scrolling, zooming, jumping and memory.
+"""Benchmark Glimt: opening, scrolling, zooming, jumping, searching and memory.
 
     scripts/bench.py [BINARY] [FILE ...]
 
@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "bench/corpus"
 LOCAL = ROOT / "bench/local"
 RUNS = 10
+QUERY = "avloppsvatten"
 TIMEOUT = 420
 
 # metric: (heading, larger is better, smallest difference that matters)
@@ -39,6 +40,9 @@ METRICS = {
     "frame_cpu_p99_ms": ("CPU per bildruta, p99 (ms)", False, 5),
     "zoom_fps": ("Zoom (fps)", True, 8),
     "memory_mb": ("Minne, topp (MB)", False, 60),
+    "index_ms": ("Textindex klart (ms)", False, 100),
+    "first_hit_ms": ("Första träff (ms)", False, 20),
+    "search_ms": ("Sökning, hela filen (ms)", False, 5),
 }
 REGRESSION = 1.5
 
@@ -100,6 +104,16 @@ def measure(binary, path, only_open):
     if error:
         result["error"] = f"open: {error}"
     if only_open or error:
+        return result
+    # Without a window, straight after opening the file.
+    output, _, error = run([binary, "--measure-search", QUERY, str(path)])
+    result.update(
+        index_ms=value(output, "index", "took"),
+        first_hit_ms=value(output, "first_hit", "median"),
+        search_ms=value(output, "search", "median"),
+    )
+    if error:
+        result["error"] = f"search: {error}"
         return result
     output, memory, error = run([binary, "--measure-scroll", str(path)])
     cpu = re.search(r"^scroll_fast .*?cpu_p50=[\d.]+ p99=([\d.]+)", output, re.M)

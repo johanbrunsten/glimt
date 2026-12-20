@@ -210,6 +210,27 @@ impl View {
         self.scroll_to(self.top(page.min(self.sizes.len() - 1)) - GAP);
     }
 
+    /// Brings part of a page, in PDF points from its corner, into view with
+    /// some space around it. Does not move if it already is.
+    pub fn show_area(&mut self, page: usize, (left, top, right, bottom): (f32, f32, f32, f32)) {
+        let height = f64::from(self.viewport.y);
+        let start = self.top(page) + f64::from(top) * self.zoom;
+        let end = self.top(page) + f64::from(bottom) * self.zoom;
+        let margin = (height * 0.1).min(48.0);
+        let y = self.y();
+        if start < y + margin || end > y + height - margin {
+            // A third from the top: what follows matters more.
+            self.scroll_to(start - height / 3.0);
+        }
+        let width = f64::from(self.viewport.x);
+        let placed = self.place(page);
+        let start = placed.x + f64::from(left) * self.zoom;
+        let end = placed.x + f64::from(right) * self.zoom;
+        if start < 0.0 || end > width {
+            self.pan_by((start + end) / 2.0 - width / 2.0);
+        }
+    }
+
     /// The page to name in "page x of y": the one in the middle, except that
     /// a page whose top was navigated to counts even if it is short.
     pub fn current_page(&self) -> usize {

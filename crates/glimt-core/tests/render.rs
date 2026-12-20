@@ -2,10 +2,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::spawn;
 use glimt_core::selftest::SELFTEST_PDF;
 use glimt_core::{
-    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PdfDocument, PdfEngine,
-    PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
+    CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PageText, PdfDocument,
+    PdfEngine, PixelRect, PreparedPage, RenderJob, RgbaImage, Source,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -129,7 +132,14 @@ struct Slow {
     changed: Condvar,
     cancelled: AtomicUsize,
     finished: AtomicUsize,
-    prepared: AtomicUsize,
+    /// Page numbers, in the order they were prepared.
+    prepared: Mutex<Vec<usize>>,
+}
+
+impl Slow {
+    fn prepared(&self) -> Vec<usize> {
+        self.prepared.lock().unwrap().clone()
+    }
 }
 
 struct SlowDocument(Arc<Slow>);
@@ -150,13 +160,17 @@ impl PdfDocument for SlowDocument {
     fn page_size(&self, _: usize) -> Result<PageSize, EngineError> {
         Ok(PageSize::A4)
     }
-    fn prepare_page(&self, _: usize, _: &CancelToken) -> Result<SlowPage, EngineError> {
-        self.0.prepared.fetch_add(1, Ordering::SeqCst);
+    fn prepare_page(&self, page: usize, _: &CancelToken) -> Result<SlowPage, EngineError> {
+        self.0.prepared.lock().unwrap().push(page);
         Ok(SlowPage(self.0.clone()))
     }
 }
 
 impl PreparedPage for SlowPage {
+    fn text(&self) -> Result<PageText, EngineError> {
+        Ok(PageText::default())
+    }
+
     fn size(&self) -> PageSize {
         PageSize::A4
     }
@@ -191,7 +205,7 @@ fn rendered(w: &DocumentWorker) -> RenderJob {
     loop {
         match w.wait_event(Duration::from_secs(30)) {
             Some(Event::Rendered { job, .. }) => return job,
-            Some(Event::Opened { .. } | Event::Sizes { .. }) => {}
+            Some(Event::Opened { .. } | Event::Sizes { .. } | Event::Indexed { .. }) => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -201,15 +215,17 @@ fn rendered(w: &DocumentWorker) -> RenderJob {
 fn unwanted_jobs_are_cancelled_and_nothing_is_done_twice() {
     let engine = SlowEngine::default();
     let slow = engine.0.clone();
-    let w = DocumentWorker::spawn(engine, "x".into(), || {}).unwrap();
+    let w = spawn(engine, "x".into());
     let job = |page| RenderJob::new(page, 1.0, rect(0, 0, 10, 10));
 
     // Scroll past page 1 while it is being rendered.
     w.want(vec![job(1)]);
-    until("page 1 prepared", || {
-        slow.prepared.load(Ordering::SeqCst) == 1
-    });
+    until("page 1 prepared", || slow.prepared().contains(&1));
     std::thread::sleep(Duration::from_millis(20));
+    // Indexing waits while a page is being rendered.
+    let before = slow.prepared();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(slow.prepared(), before);
     w.want(vec![job(2)]);
     until("page 1 cancelled", || {
         slow.cancelled.load(Ordering::SeqCst) == 1
@@ -235,12 +251,16 @@ fn unwanted_jobs_are_cancelled_and_nothing_is_done_twice() {
     // page that is still prepared.
     w.want(vec![job(2)]);
     assert_eq!(rendered(&w), job(2));
-    assert_eq!(slow.prepared.load(Ordering::SeqCst), 2);
+    // Afterwards the rest are indexed, also without preparing a page twice.
+    until("indexed", || slow.prepared().len() >= 100);
+    let mut prepared = slow.prepared();
+    prepared.sort_unstable();
+    assert_eq!(prepared, (0..100).collect::<Vec<_>>());
 }
 
 #[test]
 fn reports_every_page_size() {
-    let w = DocumentWorker::spawn(SlowEngine::default(), "x".into(), || {}).unwrap();
+    let w = spawn(SlowEngine::default(), "x".into());
     let mut known = 1;
     while known < 100 {
         match w.wait_event(Duration::from_secs(30)) {
@@ -249,6 +269,7 @@ fn reports_every_page_size() {
                 known += sizes.len();
             }
             Some(Event::Opened { page_count, .. }) => assert_eq!(page_count, 100),
+            Some(Event::Indexed { .. }) => {}
             other => panic!("unexpected {other:?}"),
         }
     }

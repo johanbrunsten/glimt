@@ -3,10 +3,12 @@
 Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Personligt verktyg, öppet på GitHub, AGPL-3.0-or-later.
 
 ## Stack
-- Rust stable, workspace: `crates/glimt-core` (motor-trait, MuPDF, senare index/sök) och `crates/glimt-app` (eframe/egui + wgpu, binären `glimt`).
+- Rust stable, workspace: `crates/glimt-core` (motor-trait, MuPDF, textindex och sök) och `crates/glimt-app` (eframe/egui + wgpu, binären `glimt`).
 - MuPDF via `mupdf`-craten, statiskt länkad, endast `base14-fonts` (inga CJK/Noto, ingen JS/HTML/EPUB/OCR). Allt bakom `PdfEngine`/`PdfDocument` i `glimt-core/src/engine.rs`.
 - Allt `unsafe` mot MuPDF ligger i `glimt-core/src/mupdf_raw.rs`. Rita aldrig via cratens `Device`: den kan avsluta processen (D-011). `mupdf` är låst till exakt version av samma skäl.
 - Trådmodell (D-011): en dokumenttråd tolkar sidor, en pool rastrerar rutor. UI:t skickar varje bildruta en prioriterad önskelista (`DocumentWorker::want`).
+- Avslutning (D-017): `main` får inte återvända medan dokumenttrådar lever; använd `finish_threads`. Det gäller även tester.
+- Sökning (D-015): matchningsreglerna finns i `glimt-core/src/index.rs`. Indexering väntar medan sidor renderas, om ingen söker. Teckenpositioner hämtas per sida vid behov och lagras aldrig för hela dokumentet.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).
 
@@ -22,8 +24,10 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 ## Bygg inte (v1)
 Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, sökning över flikar, regex-sökning, uppslagsvy, egen titelrad, filassociation/registerändringar på Windows.
 
-## Kvalitetsgrindar (CI, varje push/PR)
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar.
+## Kvalitetsgrindar (CI på PR:er, taggar och manuellt, D-016)
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar; den körs vid taggar och med `gh workflow run CI --ref GREN -f bench=true`.
+
+En push utan PR startar ingen CI. Kör grindarna lokalt före push och öppna PR:en när milstolpen är klar. Dependabots PR:er får bara `cargo deny`: starta full CI manuellt på grenen före sammanslagning.
 
 ## Sanning om status
 - Påstå aldrig att något fungerar utan att det har körts. Skilj på **byggt**, **testat** och **mätt**.

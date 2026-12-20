@@ -29,6 +29,47 @@ pub const ZOOM_ACTUAL: &str = "Verklig storlek";
 pub const FIT_WIDTH: &str = "Anpassa bredd";
 pub const FIT_PAGE: &str = "Anpassa sida";
 
+pub const SEARCH: &str = "Sök";
+pub const SEARCH_HINT: &str = "Sök i dokumentet";
+pub const SEARCH_CLOSE: &str = "Stäng sökningen";
+pub const WHOLE_WORDS: &str = "Hela ord";
+pub const NEXT_HIT: &str = "Nästa träff";
+pub const PREVIOUS_HIT: &str = "Föregående träff";
+pub const SHIFT_ENTER: &str = "Skift+Enter";
+pub const NO_HITS: &str = "Inga träffar";
+pub const NO_TEXT: &str = "Dokumentet har ingen text att söka i.";
+
+pub fn page_number(page: usize) -> String {
+    format!("{PAGE} {page}")
+}
+
+/// "3 av 128", or "128 träffar" when none is chosen yet.
+pub fn hits(chosen: Option<usize>, total: usize, capped: bool) -> String {
+    let total = thousands(total) + if capped { "+" } else { "" };
+    match chosen {
+        Some(n) => format!("{} av {total}", thousands(n)),
+        None if total == "1" => "1 träff".into(),
+        None => format!("{total} träffar"),
+    }
+}
+
+pub fn searching(done: usize, pages: usize) -> String {
+    format!("söker, {} %", done * 100 / pages.max(1))
+}
+
+/// Groups digits by three with a no-break space.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(d);
+    }
+    out
+}
+
 pub fn of_pages(count: usize) -> String {
     format!("av {count}")
 }
@@ -63,5 +104,17 @@ pub fn open_error(error: &EngineError) -> &'static str {
         | EngineError::Render(_)
         | EngineError::Cancelled => "Filen är skadad och går inte att läsa.",
         EngineError::Panicked(_) => "Ett internt fel uppstod när filen skulle läsas.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts() {
+        assert_eq!(hits(Some(3), 128, false), "3 av 128");
+        assert_eq!(hits(None, 1, false), "1 träff");
+        assert_eq!(hits(Some(1), 100_000, true), "1 av 100\u{a0}000+");
     }
 }

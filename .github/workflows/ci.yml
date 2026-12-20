@@ -1,10 +1,20 @@
 name: CI
 
+# Kept sparse on purpose (D-016): one run per pull request update, not one per
+# push as well. Start by hand with: gh workflow run CI --ref BRANCH -f bench=true
 on:
   push:
-    branches: ["**"]
     tags: ["v*"]
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "LICENSE"
+  workflow_dispatch:
+    inputs:
+      bench:
+        description: Run the benchmarks
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -29,6 +39,9 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
+    # Dependabot's pull requests only get cargo deny. Start the full run by
+    # hand on its branch before merging.
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +53,8 @@ jobs:
           - name: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # A Windows build without a cache has taken up to an hour.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -157,10 +171,15 @@ jobs:
             to 120 "$B" "Årsrapport.pdf" > page.txt 2>&1 || { cat page.txt; exit 1; }
           cat page.txt
           "$py" scripts/check_screenshot.py shot.bmp
+          # The same with the search panel open and a match marked.
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=search.bmp GLIMT_SMOKE_SEARCH=avloppsvatten \
+            to 120 "$B" crates/glimt-core/tests/data/search.pdf
+          "$py" scripts/check_screenshot.py search.bmp --marks
 
       # Slow runners must not fail the build: results are compared with
       # bench/baseline and only give warnings.
       - name: Benchmarks
+        if: inputs.bench || startsWith(github.ref, 'refs/tags/')
         timeout-minutes: 15
         run: |
           py=$(command -v python3 || command -v python)
@@ -188,7 +207,7 @@ jobs:
             echo "| Phases (last run) | $(grep -E '^phase' run.txt | tr -d '\r' | tr '\n' ' ') |"
             echo "| First frame (last run) | $(grep first_frame_ms run.txt | tr -d '\r') |"
             echo ""
-            cat bench.md
+            if [ -f bench.md ]; then cat bench.md; fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$size" -gt 31457280 ]; then
             echo "::warning::binary is larger than 30 MiB ($size bytes)"

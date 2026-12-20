@@ -4,6 +4,7 @@
 use crate::dialog::FileDialog;
 use crate::document::Document;
 use crate::measure::{self, OpenSeries, ScrollTest};
+use crate::search::{Action, PANEL_WIDTH};
 use crate::view::{Fit, ACTUAL_SIZE};
 use crate::{fonts, strings};
 use eframe::egui::{
@@ -37,6 +38,18 @@ const GO_TO_PAGE: KeyboardShortcut = KeyboardShortcut::new(
     },
     Key::G,
 );
+const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
+/// Besides Enter and Shift+Enter in the search field.
+const NEXT_HIT: KeyboardShortcut = if cfg!(target_os = "macos") {
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::G)
+} else {
+    KeyboardShortcut::new(Modifiers::NONE, Key::F3)
+};
+const PREVIOUS_HIT: KeyboardShortcut = KeyboardShortcut::new(
+    NEXT_HIT.modifiers.plus(Modifiers::SHIFT),
+    NEXT_HIT.logical_key,
+);
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
 const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
 /// Frames to wait in `--measure-open` so that startup work is not measured.
@@ -50,6 +63,8 @@ pub struct LaunchOptions {
     pub smoke_duration: Option<Duration>,
     /// Save the window's content here before closing a smoke test.
     pub smoke_screenshot: Option<PathBuf>,
+    /// Search for this in the first document (smoke tests).
+    pub smoke_search: Option<String>,
     /// Open the file this many times, report timings and close.
     pub measure_open: Option<u32>,
     /// Scroll, zoom and jump in the file, report and close.
@@ -258,6 +273,19 @@ impl GlimtApp {
         if pressed(&GO_TO_PAGE) {
             self.focus_page_input = true;
         }
+        if pressed(&SEARCH) {
+            doc.open_search();
+        }
+        if doc.search.open {
+            // The one with Shift first: the other accepts it too.
+            if pressed(&PREVIOUS_HIT) {
+                doc.search_action(Action::Previous);
+            } else if pressed(&NEXT_HIT) {
+                doc.search_action(Action::Next);
+            } else if pressed(&CLOSE) {
+                doc.search_action(Action::Close);
+            }
+        }
         if ZOOM_IN.iter().any(pressed) {
             doc.zoom_step(true);
         }
@@ -285,13 +313,37 @@ impl GlimtApp {
                 if button.clicked() {
                     self.dialog.open(frame, &ctx);
                 }
-                if self.current.is_some() {
+                if let Some(doc) = &mut self.current {
+                    let button = ui
+                        .selectable_label(doc.search.open, strings::SEARCH)
+                        .on_hover_text(ctx.format_shortcut(&SEARCH));
+                    if button.clicked() {
+                        if doc.search.open {
+                            doc.search_action(Action::Close);
+                        } else {
+                            doc.open_search();
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.document_controls(ui);
                     });
                 }
             });
         });
+    }
+
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.current.as_mut().filter(|d| d.search.open) else {
+            return;
+        };
+        let pages = doc.page_count();
+        let action = egui::Panel::left("search")
+            .exact_size(PANEL_WIDTH)
+            .show(ui, |ui| doc.search.panel(ui, pages))
+            .inner;
+        if let Some(action) = action {
+            doc.search_action(action);
+        }
     }
 
     /// Page number, fit and zoom, from the right; then the name in the space
@@ -399,6 +451,10 @@ impl GlimtApp {
             doc.update(&ctx, area);
             if doc.is_ready(&ctx) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(strings::window_title(&doc.name)));
+                if let Some(text) = self.opts.smoke_search.take() {
+                    doc.search.input = text;
+                    doc.open_search();
+                }
                 self.current = Some(doc);
                 self.page_input = None;
                 self.painted_in_frame = Some(self.frames);
@@ -530,6 +586,7 @@ impl eframe::App for GlimtApp {
         }
 
         self.toolbar(ui, frame);
+        self.search_panel(ui);
         // No margin: pages go to the edge and bring their own.
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ctx.global_style().visuals.panel_fill))
@@ -577,6 +634,17 @@ mod tests {
         app: GlimtApp,
         /// Physical pixels per point and window size, as the OS reports them.
         size: egui::Vec2,
+        /// Last: dropped after the app.
+        _finish: Finish,
+    }
+
+    /// No thread may be inside MuPDF when the test program ends (D-017).
+    struct Finish;
+
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            glimt_core::finish_threads(Duration::from_secs(30));
+        }
     }
 
     impl Harness {
@@ -587,6 +655,7 @@ mod tests {
                 exit_after_first_frame: false,
                 smoke_duration: None,
                 smoke_screenshot: None,
+                smoke_search: None,
                 measure_open: None,
                 measure_scroll: false,
                 files,
@@ -598,6 +667,7 @@ mod tests {
                 frame: eframe::Frame::_new_kittest(),
                 app,
                 size: egui::vec2(800.0, 600.0),
+                _finish: Finish,
             }
         }
 
@@ -777,6 +847,75 @@ mod tests {
             h.key(Key::Enter);
             assert_eq!(h.view().current_page(), page, "typed {typed}");
         }
+    }
+
+    fn searched(app: &GlimtApp) -> bool {
+        app.current
+            .as_ref()
+            .is_some_and(|d| !d.search.is_running() && d.search.reveal.is_none())
+    }
+
+    #[test]
+    fn search_with_the_keyboard() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until("page", |a| a.current.is_some());
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        h.step(|_| {});
+        for part in ["av", "lopps", "vatten"] {
+            h.type_text(part);
+        }
+        h.until("hits", searched);
+        assert_eq!(h.doc().search.position(), (1, 6));
+        // One match is divided over two lines.
+        h.until("marks", |a| {
+            a.current
+                .as_ref()
+                .is_some_and(|d| d.search.marks(0).len() == 3)
+        });
+        assert_eq!(h.view().current_page(), 0);
+
+        // Enter goes on, and the field keeps the keyboard.
+        for number in [2, 3] {
+            h.key(Key::Enter);
+            assert_eq!(h.doc().search.position().0, number);
+        }
+        h.until("second page", |a| {
+            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            view.is_some_and(|v| v.current_page() == 1)
+        });
+        h.shortcut(Modifiers::SHIFT, Key::Enter);
+        assert_eq!(h.doc().search.position().0, 2);
+        h.shortcut(NEXT_HIT.modifiers, NEXT_HIT.logical_key);
+        assert_eq!(h.doc().search.position().0, 3);
+        h.shortcut(PREVIOUS_HIT.modifiers, PREVIOUS_HIT.logical_key);
+        assert_eq!(h.doc().search.position().0, 2);
+
+        // Typing more searches anew, at once.
+        h.type_text("xyz");
+        h.until("no hits", |a| {
+            searched(a)
+                && a.current
+                    .as_ref()
+                    .is_some_and(|d| d.search.position().1 == 0)
+        });
+        assert!(h.doc().search.marks(0).is_empty());
+        h.key(Key::Escape);
+        assert!(!h.doc().search.open);
+        h.step(|_| {});
+        h.until_sharp();
+
+        // The last query is selected when the panel is opened again.
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        h.step(|_| {});
+        assert_eq!(h.doc().search.input, "avloppsvattenxyz");
+        h.type_text("pump");
+        h.until("hits", |a| {
+            searched(a)
+                && a.current
+                    .as_ref()
+                    .is_some_and(|d| d.search.position().1 == 3)
+        });
+        assert_eq!(h.doc().search.input, "pump");
     }
 
     #[test]
