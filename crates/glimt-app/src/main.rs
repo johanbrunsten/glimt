@@ -63,7 +63,7 @@ glimt [FIL.pdf ...]
 Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
 mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
 dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
-GLIMT_SMOKE_PANEL=pages|outline visar sidopanelen, och
+GLIMT_SMOKE_PANEL=pages|outline|help visar sidopanelen eller hjälpen, och
 GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
 GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
 

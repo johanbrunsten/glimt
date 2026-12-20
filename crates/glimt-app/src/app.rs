@@ -42,6 +42,7 @@ const GO_TO_PAGE: KeyboardShortcut = KeyboardShortcut::new(
     Key::G,
 );
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 /// Besides Enter and Shift+Enter in the search field.
 const NEXT_HIT: KeyboardShortcut = if cfg!(target_os = "macos") {
@@ -159,6 +160,8 @@ pub struct GlimtApp {
     /// The page last followed in the thumbnails, and of which document.
     followed: Option<(u64, usize)>,
     leaving: Option<Leaving>,
+    /// The list of shortcuts is shown.
+    help: bool,
     error: Option<OpenError>,
     /// The frame that first painted a new document, until its time is logged.
     painted_in_frame: Option<u64>,
@@ -220,6 +223,7 @@ impl GlimtApp {
             before_search: None,
             followed: None,
             leaving: None,
+            help: opts.smoke_panel.as_deref() == Some("help"),
             error: None,
             painted_in_frame: None,
             series: None,
@@ -615,6 +619,13 @@ impl GlimtApp {
                     }
                 }
                 self.look_menu(ui);
+                let button = ui.button("?").on_hover_text(strings::with_shortcut(
+                    strings::HELP,
+                    &ctx.format_shortcut(&HELP),
+                ));
+                if button.clicked() {
+                    self.help = true;
+                }
                 if self.tabs.len() > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.document_controls(ui);
@@ -811,6 +822,7 @@ impl GlimtApp {
                 }
                 match self.opts.smoke_panel.take().as_deref() {
                     Some("outline") => self.set_panel(Some(Panel::Outline)),
+                    Some("help") => {}
                     Some(_) => self.set_panel(Some(Panel::Pages)),
                     None => {}
                 }
@@ -1064,6 +1076,43 @@ impl GlimtApp {
         }
     }
 
+    /// Every keyboard shortcut.
+    fn help_modal(&mut self, ctx: &egui::Context) {
+        if !self.help {
+            return;
+        }
+        let mut close = false;
+        let modal = modal(ctx, "help").show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(medium(strings::HELP, 16.0));
+            ui.add_space(6.0);
+            let height = ctx.content_rect().height() - 140.0;
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .show(ui, |ui| {
+                    egui::Grid::new("shortcuts")
+                        .num_columns(2)
+                        .spacing([24.0, 5.0])
+                        .show(ui, |ui| {
+                            for (text, keys) in shortcut_list(ctx) {
+                                ui.label(text);
+                                ui.label(medium(&keys, 13.0));
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = ui.button(strings::CLOSE).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(strings::version(env!("CARGO_PKG_VERSION"))).weak());
+                });
+            });
+        });
+        close |= modal.should_close() || ctx.input_mut(|i| i.consume_shortcut(&HELP));
+        self.help = !close;
+    }
+
     fn error_modal(&mut self, ctx: &egui::Context) {
         let Some(error) = &self.error else { return };
         let mut close = false;
@@ -1102,6 +1151,7 @@ impl eframe::App for GlimtApp {
         self.poll_documents(&ctx);
 
         let modal_open = self.error.is_some()
+            || self.help
             || self.leaving.is_some()
             || self.opening.as_ref().is_some_and(|d| d.password.is_some());
         if !modal_open {
@@ -1109,6 +1159,9 @@ impl eframe::App for GlimtApp {
                 self.dialog.open(frame, &ctx);
             }
             self.shortcuts(&ctx);
+        }
+        if !modal_open && ctx.input_mut(|i| i.consume_shortcut(&HELP)) {
+            self.help = true;
         }
 
         self.tab_row(ui);
@@ -1120,6 +1173,7 @@ impl eframe::App for GlimtApp {
             .show(ui, |ui| self.content(ui, frame, modal_open));
         self.password_modal(&ctx);
         self.link_modal(&ctx);
+        self.help_modal(&ctx);
         self.error_modal(&ctx);
         self.remember(&ctx);
     }
@@ -1158,6 +1212,43 @@ fn rescue_window(frame: &eframe::Frame, ctx: &egui::Context) {
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
         }
     }
+}
+
+/// What the shortcuts do, and their keys as written on this system.
+fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
+    let one = |s: &KeyboardShortcut| ctx.format_shortcut(s);
+    let two = |a: &KeyboardShortcut, b: &KeyboardShortcut| format!("{}   {}", one(a), one(b));
+    let mut list = vec![
+        (strings::DIALOG_TITLE, one(&OPEN_SHORTCUT)),
+        (strings::SWITCH_TAB, two(&NEXT_TAB[0], &PREVIOUS_TAB[0])),
+    ];
+    if cfg!(target_os = "macos") {
+        list.push(("", two(&NEXT_TAB[1], &PREVIOUS_TAB[1])));
+    }
+    list.extend([
+        (strings::CLOSE_TAB, one(&CLOSE_TAB)),
+        (strings::PANEL, one(&PANEL)),
+        (strings::SEARCH_HINT, one(&SEARCH)),
+        (strings::SWITCH_HIT, two(&NEXT_HIT, &PREVIOUS_HIT)),
+        (
+            strings::SWITCH_HIT_TYPING,
+            format!("Enter   {}", strings::SHIFT_ENTER),
+        ),
+        (strings::PAGE_HINT, one(&GO_TO_PAGE)),
+        (strings::SCREENFUL, strings::SCREENFUL_KEYS.into()),
+        (strings::ENDS, strings::ENDS_KEYS.into()),
+        (strings::ZOOM, two(&ZOOM_IN[0], &ZOOM_OUT)),
+        (strings::FIT_PAGE, one(&FIT_PAGE)),
+        (strings::ZOOM_ACTUAL, one(&ACTUAL)),
+        (strings::FIT_WIDTH, one(&FIT_WIDTH)),
+        (strings::SELECT_ALL, one(&SELECT_ALL)),
+        (
+            strings::COPY,
+            one(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C)),
+        ),
+        (strings::HELP, one(&HELP)),
+    ]);
+    list
 }
 
 fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
@@ -1986,6 +2077,22 @@ mod tests {
         }
         for theme in [ThemePreference::Light, ThemePreference::Dark] {
             assert!(seen.iter().any(|s| s.1 == theme), "{theme:?}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn help_opens_and_closes_with_the_keyboard() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        for close in [Key::F1, Key::Escape] {
+            h.key(Key::F1);
+            assert!(h.app.help);
+            // It takes the keyboard from the document.
+            let before = h.view().zoom();
+            h.shortcut(Modifiers::COMMAND, Key::Plus);
+            assert_eq!(h.view().zoom(), before);
+            h.key(close);
+            assert!(!h.app.help, "{close:?}");
         }
     }
 }

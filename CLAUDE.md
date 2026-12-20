@@ -5,6 +5,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 ## Stack
 - Rust stable, workspace: `crates/glimt-core` (motor-trait, MuPDF, textindex och sök) och `crates/glimt-app` (eframe/egui + wgpu, binären `glimt`).
 - MuPDF via `mupdf`-craten, statiskt länkad, endast `base14-fonts` (inga CJK/Noto, ingen JS/HTML/EPUB/OCR). Allt bakom `PdfEngine`/`PdfDocument` i `glimt-core/src/engine.rs`.
+- `vendor/mupdf-sys` är den publicerade craten plus `vendor/mupdf-sys.patch` (D-021). Ändra aldrig bara det ena; `scripts/check-vendor.sh` jämför och körs i CI. Efter ändring i C-koden: `cargo clean -p mupdf-sys`, annars byggs den inte om.
 - Allt `unsafe` mot MuPDF ligger i `glimt-core/src/mupdf_raw.rs`. Rita aldrig via cratens `Device`: den kan avsluta processen (D-011). `mupdf` är låst till exakt version av samma skäl.
 - Trådmodell (D-011): en dokumenttråd tolkar sidor, en pool rastrerar rutor. UI:t skickar varje bildruta en prioriterad önskelista (`DocumentWorker::want`).
 - Avslutning (D-017): `main` får inte återvända medan dokumenttrådar lever; använd `finish_threads`. Det gäller även tester.

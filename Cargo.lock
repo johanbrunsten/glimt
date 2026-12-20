@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "glimt-app"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "glimt-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "mupdf",
  "mupdf-sys",

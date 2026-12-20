@@ -32,7 +32,7 @@ jobs:
     name: cargo deny
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The code we carry ourselves is what it says it is.
       - run: scripts/check-vendor.sh
       - uses: EmbarkStudios/cargo-deny-action@v2
@@ -63,7 +63,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -233,7 +233,7 @@ jobs:
         if: runner.os == 'macOS'
         run: scripts/smoke-macos-open.sh dist/Glimt.app
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: glimt-${{ matrix.name }}
           path: |
@@ -249,8 +249,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
