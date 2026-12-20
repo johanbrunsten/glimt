@@ -1,8 +1,7 @@
 //! The open documents and the row of tabs above them.
 
-use crate::app::ACCENT;
 use crate::document::Document;
-use crate::strings;
+use crate::{strings, theme};
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align2, CursorIcon, FontId, Id, PointerButton, Rect, Sense,
     Stroke, TextFormat,
@@ -55,10 +54,30 @@ impl Tabs {
         self.list.iter().position(|d| d.path == path)
     }
 
-    /// Adds a document last and shows it.
-    pub fn add(&mut self, doc: Document) {
-        self.list.push(doc);
-        self.select(self.list.len() - 1);
+    pub fn iter(&self) -> impl Iterator<Item = &Document> {
+        self.list.iter()
+    }
+
+    /// Adds a document and perhaps shows it. One from the last session goes
+    /// where it was among the others from there, the rest go last.
+    pub fn add(&mut self, mut doc: Document, show: bool) {
+        let before = |other: &Document| match (doc.slot, other.slot) {
+            (Some(slot), Some(other)) => other > slot,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let at = self.list.iter().position(before).unwrap_or(self.list.len());
+        let first = self.list.is_empty();
+        if !first && !show {
+            doc.suspend();
+        }
+        self.list.insert(at, doc);
+        if !first && at <= self.active {
+            self.active += 1;
+        }
+        if show || first {
+            self.select(at);
+        }
     }
 
     pub fn select(&mut self, number: usize) {
@@ -188,6 +207,7 @@ impl Tabs {
         let hovered = ui.rect_contains_pointer(rect);
 
         let visuals = ui.visuals();
+        let accent = theme::accent(visuals);
         let (fill, color) = if active {
             (visuals.panel_fill, visuals.strong_text_color())
         } else if hovered {
@@ -200,11 +220,11 @@ impl Tabs {
         painter.rect_filled(rect, 0.0, fill);
         if active {
             let top = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
-            painter.rect_filled(top, 0.0, ACCENT);
+            painter.rect_filled(top, 0.0, accent);
         }
         painter.vline(rect.max.x - 0.5, rect.y_range().shrink(8.0), line);
         if response.has_focus() {
-            let stroke = Stroke::new(1.5, ACCENT);
+            let stroke = Stroke::new(1.5, accent);
             painter.rect_stroke(rect.shrink(2.0), 3.0, stroke, egui::StrokeKind::Inside);
         }
 

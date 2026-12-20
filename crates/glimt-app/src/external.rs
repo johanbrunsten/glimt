@@ -91,6 +91,32 @@ pub fn open(_: &Address) -> Result<(), String> {
     Err("not supported on this system".into())
 }
 
+/// Whether no other Glimt of this user is running. macOS never starts a
+/// second one from the Finder; Windows starts one for each opened file.
+#[cfg(windows)]
+pub fn first_instance() -> bool {
+    use std::ffi::c_void;
+    use std::ptr::null;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> *mut c_void;
+    }
+    const ERROR_ALREADY_EXISTS: i32 = 183;
+
+    let name: Vec<u16> = "Local\\Glimt-settings\0".encode_utf16().collect();
+    // SAFETY: the name ends with a zero and lives through the call. The
+    // handle is never closed on purpose: the system does when Glimt ends.
+    let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    handle.is_null() || error != Some(ERROR_ALREADY_EXISTS)
+}
+
+#[cfg(not(windows))]
+pub fn first_instance() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

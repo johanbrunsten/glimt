@@ -1,8 +1,8 @@
 //! The side panel: thumbnails, table of contents and search.
 
-use crate::app::ACCENT;
 use crate::document::Document;
-use crate::strings;
+use crate::look::Look;
+use crate::{strings, theme};
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontId, Layout, Rect, RichText,
     Sense, Shape, Stroke, StrokeKind, TextFormat,
@@ -53,7 +53,7 @@ const THUMBNAIL_ROW: f32 = THUMBNAIL + 30.0;
 const COLUMNS: usize = 2;
 
 /// All pages, two in a row. `follow` brings the page being read into view.
-pub fn pages(ui: &mut egui::Ui, doc: &mut Document, follow: bool) {
+pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
     let Some(view) = &doc.view else { return };
     let (count, current) = (view.page_count(), view.current_page());
     let side = THUMBNAIL * ui.ctx().pixels_per_point().min(2.0);
@@ -77,7 +77,7 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, follow: bool) {
                 if page < count {
                     let min = rect.min + vec2(width * column as f32, 0.0);
                     let cell = Rect::from_min_size(min, vec2(width, THUMBNAIL_ROW));
-                    if thumbnail(ui, doc, page, cell, page == current, side) {
+                    if thumbnail(ui, doc, look, page, cell, page == current, side) {
                         clicked = Some(page);
                     }
                 }
@@ -89,9 +89,11 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, follow: bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn thumbnail(
     ui: &mut egui::Ui,
     doc: &mut Document,
+    look: &Look,
     page: usize,
     cell: Rect,
     current: bool,
@@ -115,13 +117,17 @@ fn thumbnail(
     let texture = doc.thumbnail(page, side);
     let visuals = ui.visuals();
     let painter = ui.painter();
-    painter.rect_filled(frame, 0.0, crate::tiles::PAPER);
+    painter.rect_filled(frame, 0.0, look.paper());
     if let Some(texture) = texture {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.image(texture, frame, uv, Color32::WHITE);
+        if look.has(texture) {
+            let tile = [(texture, frame)];
+            look.draw(painter, &tile, frame, doc.pictures(page), scale);
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
     let stroke = if current || response.has_focus() {
-        Stroke::new(2.0, ACCENT)
+        Stroke::new(2.0, theme::accent(visuals))
     } else if response.hovered() {
         Stroke::new(1.0, visuals.strong_text_color())
     } else {

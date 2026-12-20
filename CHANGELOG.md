@@ -5,6 +5,10 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M5: ljust och mörkt gränssnitt som följer systemet eller väljs själv.
+- M5: sidor kan visas normala, inverterade eller i sepia, utan att renderas om. Bilder behåller sina färger när sidan inverteras.
+- M5: flikar, läsplats, zoom, fönster och utseende sparas löpande och kommer tillbaka vid nästa start. De senaste filerna visas när inget är öppet.
+- M5: efter en krasch under återöppningen frågar Glimt innan flikarna öppnas igen.
 - M4: flera dokument i flikar som går att flytta, stänga och byta mellan med tangentbordet.
 - M4: sidopanel med miniatyrer, innehållsförteckning och sökning (Ctrl/Cmd+B).
 - M4: markera text över rader och sidor, dubbelklick för ord, trippelklick för rad, och kopiera.

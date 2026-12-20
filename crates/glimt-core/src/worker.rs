@@ -21,7 +21,7 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
+    Area, EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
     PreparedPage, RgbaImage, Source,
 };
 use crate::index::{Hit, IndexedPage, Query};
@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// PDF object trees can nest deeply and MuPDF recurses in C; the default
 /// 2 MiB thread stack is smaller than the main thread's.
@@ -117,6 +117,8 @@ pub enum Event {
         page_count: usize,
         first_size: PageSize,
         took: Duration,
+        /// `None` if the system does not say.
+        stamp: Option<FileStamp>,
     },
     /// Sizes of the pages from `first` on.
     Sizes { first: usize, sizes: Vec<PageSize> },
@@ -126,6 +128,8 @@ pub enum Event {
         image: RgbaImage,
         took: Duration,
     },
+    /// Where a page has pictures. Comes once, with the first rendered part.
+    Pictures { page: usize, areas: Vec<Area> },
     /// A page cannot be shown; the document stays usable.
     PageFailed { page: usize, error: EngineError },
     /// Text asked for with [`DocumentWorker::want_text`]. Empty if it could
@@ -215,6 +219,8 @@ struct State {
     closed: bool,
     /// Not on screen.
     background: bool,
+    /// Pages whose pictures have been reported, or are about to be.
+    pictured: HashSet<usize>,
     /// Counted in [`RENDERING`].
     counted: bool,
     password: Option<String>,
@@ -250,6 +256,13 @@ impl Drop for State {
 }
 
 impl State {
+    /// The job that would report the pictures of `page` did not finish.
+    fn pictured_again(&mut self, page: usize, first: bool) {
+        if first {
+            self.pictured.remove(&page);
+        }
+    }
+
     /// To be called when `wanted`, `running` or `background` has changed.
     fn count(&mut self) {
         let rendering = !(self.wanted.is_empty() && self.running.is_empty());
@@ -679,6 +692,8 @@ fn open<E: PdfEngine>(
     out: &Emitter,
 ) -> Option<(E::Document, usize, PageSize)> {
     let mut password: Option<String> = None;
+    // Before reading: a change after this gives a different stamp next time.
+    let stamp = FileStamp::of(path);
     loop {
         let t = Instant::now();
         let opened = guarded(|| {
@@ -699,6 +714,7 @@ fn open<E: PdfEngine>(
                     page_count,
                     first_size,
                     took: t.elapsed(),
+                    stamp,
                 });
                 return Some((doc, page_count, first_size));
             }
@@ -726,6 +742,25 @@ fn open<E: PdfEngine>(
 fn plausible(size: PageSize) -> bool {
     let ok = |v: f32| v.is_finite() && v > 0.0;
     ok(size.width) && ok(size.height)
+}
+
+/// Tells whether a file is still the same one, without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub size: u64,
+    /// Milliseconds since 1970.
+    pub modified: u64,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let age = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(Self {
+            size: meta.len(),
+            modified: u64::try_from(age.as_millis()).ok()?,
+        })
+    }
 }
 
 /// What the document thread does next.
@@ -927,6 +962,7 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         let cancel = CancelToken::default();
         let id = state.next_id;
         state.next_id += 1;
+        let first = state.pictured.insert(job.page);
         state.running.push(Running {
             id,
             job,
@@ -937,6 +973,7 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         let t = Instant::now();
         let result = guarded(|| page.render(job.scale(), job.area, &cancel));
         let took = t.elapsed();
+        let pictures = first.then(|| guarded(|| page.pictures()).unwrap_or_default());
         // Before the lock: freeing a large page takes time.
         drop(page);
 
@@ -950,12 +987,18 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         let event = match result {
             // Cancelled too late to matter: the work is done, but nobody
             // is waiting for it.
-            Ok(_) if cancel.is_cancelled() => continue,
+            Ok(_) if cancel.is_cancelled() => {
+                state.pictured_again(job.page, first);
+                continue;
+            }
             Ok(image) => {
                 state.undelivered.insert(job);
                 Event::Rendered { job, image, took }
             }
-            Err(EngineError::Cancelled) => continue,
+            Err(EngineError::Cancelled) => {
+                state.pictured_again(job.page, first);
+                continue;
+            }
             Err(error) => {
                 let known = matches!(state.pages.get(&job.page), Some(Prepared::Failed));
                 fail_page(&mut state, job.page);
@@ -969,6 +1012,10 @@ fn render_thread(shared: &Shared, out: &Emitter) {
             }
         };
         drop(state);
+        if let Some(areas) = pictures {
+            let page = job.page;
+            out.emit(Event::Pictures { page, areas });
+        }
         out.emit(event);
         state = shared.lock();
     }

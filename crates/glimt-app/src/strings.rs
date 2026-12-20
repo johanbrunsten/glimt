@@ -29,6 +29,40 @@ pub const ZOOM_ACTUAL: &str = "Verklig storlek";
 pub const FIT_WIDTH: &str = "Anpassa bredd";
 pub const FIT_PAGE: &str = "Anpassa sida";
 
+pub const LOOK: &str = "Utseende";
+pub const THEME: &str = "Gränssnitt";
+pub const THEME_SYSTEM: &str = "Som systemet";
+pub const THEME_LIGHT: &str = "Ljust";
+pub const THEME_DARK: &str = "Mörkt";
+pub const PAGE_MODE: &str = "Sidor";
+pub const MODE_AUTO: &str = "Automatiskt";
+pub const MODE_AUTO_HINT: &str = "Inverterade när gränssnittet är mörkt";
+pub const MODE_NORMAL: &str = "Normala";
+pub const MODE_INVERTED: &str = "Inverterade";
+pub const MODE_SEPIA: &str = "Sepia";
+
+pub const RECENT: &str = "Senaste";
+pub const RESTORE_TITLE: &str = "Glimt avslutades oväntat";
+pub const RESTORE_TEXT: &str =
+    "Det hände strax efter att flikarna från förra gången öppnades, så de öppnas inte av sig själva.";
+pub const RESTORE_BUTTON: &str = "Öppna flikarna ändå";
+pub const LOST_TITLE: &str = "Alla flikar kunde inte öppnas";
+
+/// Files from the last session that could not be opened.
+pub fn lost_files(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = names
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if names.len() > SHOWN {
+        text += &format!("\noch {} till", names.len() - SHOWN);
+    }
+    text
+}
+
 pub const CLOSE_TAB: &str = "Stäng fliken";
 pub const PANEL: &str = "Sidopanel";
 pub const PANEL_CLOSE: &str = "Stäng sidopanelen";

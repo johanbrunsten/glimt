@@ -47,6 +47,17 @@ pub struct Placed {
     pub height: f64,
 }
 
+/// Where the reader is in a document, independent of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub page: usize,
+    /// How far down in the page the top edge is, in PDF points.
+    pub offset: f64,
+    pub fit: Fit,
+    /// Only matters with [`Fit::Free`].
+    pub zoom: f64,
+}
+
 pub struct View {
     sizes: Vec<PageSize>,
     /// `above[i]`: total height of the pages before `i`, in PDF points.
@@ -204,6 +215,33 @@ impl View {
     fn clamp_pan(&mut self) {
         let most = self.max_x() / 2.0 / self.zoom;
         self.pan = self.pan.clamp(-most, most);
+    }
+
+    pub fn reading_place(&self) -> Place {
+        // Rounded, so that arithmetic alone does not count as moving.
+        let round = |v: f64, digits: f64| (v * digits).round() / digits;
+        Place {
+            page: self.page,
+            offset: round(self.offset, 100.0),
+            fit: self.fit,
+            zoom: round(self.zoom, 10_000.0),
+        }
+    }
+
+    /// Goes back to a place. It may come from another version of the file.
+    pub fn restore(&mut self, place: Place) {
+        self.fit = place.fit;
+        if place.fit == Fit::Free {
+            self.zoom = place.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        } else {
+            self.apply_fit(place.fit, place.page.min(self.sizes.len() - 1));
+        }
+        let page = place.page.min(self.sizes.len() - 1);
+        self.page = page;
+        self.offset = place
+            .offset
+            .clamp(-GAP / self.zoom, f64::from(self.sizes[page].height));
+        self.scroll_to(self.y());
     }
 
     pub fn go_to_page(&mut self, page: usize) {

@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M4 (flikar, sidopanel och markering).** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Mörkt läge och sparade flikar saknas ännu. Se [milstolparna](#milstolpar).
+> **Status: M5 (teman, sidlägen och sparat tillstånd).** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Den har ljust och mörkt utseende och öppnar flikarna igen där du slutade läsa. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -55,12 +55,22 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - Radbrytningar och flera mellanslag räknas som ett mellanslag.
 - "Hela ord" utesluter träffar inne i längre ord.
 
+## Utseende
+
+Under **Utseende** i verktygsraden väljer du gränssnittets färger och hur sidorna visas:
+
+- **Automatiskt:** sidorna inverteras när gränssnittet är mörkt.
+- **Normala**, **Inverterade** eller **Sepia** gäller alltid.
+
+Inverterade sidor får mörkt papper och ljus text, men färgerna behåller sin ton och bilder ändras inte. En bild som täcker minst 80 % av sidan räknas som en skannad sida och inverteras.
+
 ## Integritet och säkerhet
 
 - Glimt gör **aldrig** några nätverksanrop: ingen telemetri och ingen uppdateringskontroll.
 - JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor. Kommandon för att starta program och inbäddade filer körs inte heller.
 - Länkar ut ur dokumentet öppnas först när du har sett hela adressen och godkänt den. Bara `http`, `https` och `mailto` går att öppna, och då i systemets vanliga program.
-- Glimt skriver bara till en liten inställningsfil i din användarprofil (från version 0.1).
+- Glimt skriver bara till en liten inställningsfil, `glimt.conf`. Den ligger i `~/Library/Application Support/Glimt` på macOS och i `%APPDATA%\Glimt` på Windows.
+- I filen finns utseende, fönstrets plats, öppna flikar och **sökvägarna till de 200 senast lästa filerna** med sida och zoom. Inget innehåll och inga lösenord sparas. Ta bort filen när Glimt är stängt för att glömma allt.
 
 ## Kända begränsningar
 
@@ -71,8 +81,9 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - **Tecken med fristående diakriter:** ett "å" som är lagrat som "a" direkt följt av en ring hittas som "å". Ligger ringen någon annanstans i texten, som i vissa äldre filer, hittas ordet inte.
 - **Sökträffar över sidbrytningar** hittas inte.
 - **Länkar utan `http://`**, till exempel "www.example.com", tolkas som filer och blockeras.
+- **Flera Glimt samtidigt på Windows:** varje fil som öppnas från Utforskaren startar ett eget fönster. Bara det första sparar sina flikar och inställningar, men läsplatsen sparas från alla.
 - **En fil som redan är öppen** öppnas inte en gång till. Glimt visar dess flik och läser inte om filen.
-- **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
+- **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar och läsplats löpande, högst en gång i sekunden. Kraschar Glimt inom tio sekunder efter att flikarna har öppnats igen, frågar den innan den försöker på nytt. Separat arbetsprocess är ett möjligt framtida steg.
 - Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
 
 ## Bygga själv

@@ -11,6 +11,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Sökning (D-015): matchningsreglerna finns i `glimt-core/src/index.rs`. Indexering väntar medan sidor renderas, om ingen söker. Teckenpositioner hämtas per sida vid behov och lagras aldrig för hela dokumentet.
 - Flikar (D-018): bara den aktiva fliken renderar. Övriga behåller en förhandsbild (`Document::suspend`) och textindexeras en i taget när ingen annan renderar (`DocumentWorker::set_background`). Externa adresser går bara via `glimt-app/src/external.rs`.
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
+- Utseende (D-020): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).
 
@@ -19,7 +20,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Läs aldrig hela dokumentet i förväg. MuPDF:s filström är standard; memory-mapping bara om mätning motiverar det.
 - Inga `unwrap`/`expect` i filhanteringsvägen (clippy-varning, `-D warnings` i CI). Sidjobb körs i `catch_unwind`; `panic = "unwind"` i release.
 - Inga nätverksanrop. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
-- Skriv inget till disk utom config-filen (från M5). eframes persistens är avstängd.
+- Skriv inget till disk utom config-filen (`glimt-app/src/state.rs`, D-019). eframes persistens är avstängd. Mät- och smoke-lägen rör aldrig användarens fil; använd `GLIMT_CONFIG_DIR` för att testa sparning.
 - Fråga innan ett beroende av betydelse läggs till (storlek, licens, byggkomplexitet). Kör `cargo deny check`.
 - Varje större val loggas i `docs/decisions.md`.
 

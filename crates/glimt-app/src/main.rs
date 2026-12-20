@@ -11,15 +11,18 @@ mod document;
 mod external;
 mod fonts;
 mod gpu;
+mod look;
 #[cfg(target_os = "macos")]
 mod macos_open;
 mod measure;
 mod panel;
 mod search;
 mod selection;
+mod state;
 mod strings;
 mod tabs;
 mod texts;
+mod theme;
 mod tiles;
 mod view;
 
@@ -60,7 +63,9 @@ glimt [FIL.pdf ...]
 Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
 mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
 dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
-GLIMT_SMOKE_PANEL=pages|outline visar sidopanelen.";
+GLIMT_SMOKE_PANEL=pages|outline visar sidopanelen, och
+GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
+GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -207,15 +212,39 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         .filter(|s| s.is_finite() && *s > 0.0)
         .map(Duration::from_secs_f64);
 
+    // Measurements and smoke tests neither use nor change the user's settings.
+    let testing = args.exit_after_first_frame
+        || args.measure_open.is_some()
+        || args.measure_scroll
+        || args.measure_tabs
+        || smoke_duration.is_some();
+    let store = if testing && std::env::var_os("GLIMT_CONFIG_DIR").is_none() {
+        state::Store::off()
+    } else {
+        state::Store::open()
+    };
+    phase("settings_read");
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title(strings::APP_NAME)
+        .with_inner_size([1100.0, 800.0])
+        .with_min_inner_size([640.0, 360.0])
+        .with_drag_and_drop(true);
+    let mut centered = true;
+    if let Some(window) = store.state.window {
+        viewport = viewport
+            .with_inner_size(window.size)
+            .with_maximized(window.maximized);
+        if let Some(position) = window.position {
+            viewport = viewport.with_position(position);
+            centered = false;
+        }
+    }
+
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title(strings::APP_NAME)
-            .with_inner_size([1100.0, 800.0])
-            .with_min_inner_size([640.0, 360.0])
-            .with_drag_and_drop(true),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: gpu::configuration(args.software),
-        centered: true,
+        centered,
         ..Default::default()
     };
 
@@ -229,12 +258,13 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         measure_scroll: args.measure_scroll,
         measure_tabs: args.measure_tabs,
         smoke_panel: std::env::var("GLIMT_SMOKE_PANEL").ok(),
+        smoke_look: std::env::var("GLIMT_SMOKE_LOOK").ok(),
         files: args.files,
     };
     let mut winit_app = eframe::create_native(
         strings::APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::GlimtApp::new(cc, launch)))),
+        Box::new(move |cc| Ok(Box::new(app::GlimtApp::new(cc, launch, store)))),
         &event_loop,
     );
     event_loop.run_app(&mut winit_app)?;

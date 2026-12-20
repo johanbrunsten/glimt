@@ -88,6 +88,10 @@ impl fmt::Debug for RgbaImage {
     }
 }
 
+/// An upright rectangle in points from the page's corner: (left, top, right,
+/// bottom).
+pub type Area = (f32, f32, f32, f32);
+
 /// Four corners in points from the page's top left corner: top left, top
 /// right, bottom right, bottom left as the text is read. Not always an
 /// upright rectangle, since text can be rotated.
@@ -291,4 +295,10 @@ pub trait PreparedPage: Send + Sync + 'static {
 
     /// Extracts the text. The same page always gives the same text.
     fn text(&self) -> Result<PageText, EngineError>;
+
+    /// Where there are pictures, so that they can be left alone when the
+    /// page is shown with other colours.
+    fn pictures(&self) -> Result<Vec<Area>, EngineError> {
+        Ok(Vec::new())
+    }
 }
