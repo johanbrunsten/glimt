@@ -301,3 +301,47 @@ Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oför
 **Mätt** (M1 Pro, samma körning, snabb scroll i `text-1000` och `mixed`): M4 118,5 och 117,6 fps, normal 115,8 och 117,5, inverterad 109,4 och 117,3, sepia 116,8 och 118,0.
 
 **Kända brister:** text som ligger ovanpå ett foto behåller sina färger, liksom hela den rektangel bilden upptar. Ett foto som fyller sidan inverteras.
+
+## D-021 Härdning mot skadade filer (2026-12-20)
+
+**Test:** `scripts/torture.py` kör varje fil i en egen process: öppna, innehållsförteckning, länkar, rendering i två storlekar, text och sökning. Underlag: 1 132 PDF-filer ur pdf.js testsvit (hämtade tillfälligt, ligger inte i repot) och 5–12 slumpmässigt skadade versioner av varje.
+
+**Fynd**
+1. `bug_jpx.pdf` kraschade i 37 av 60 körningar. AddressSanitizer visar en skrivning utanför heapen i OpenJPEG 2.5.4 (`opj_j2k_read_sod`, rättad uppströms i uclouvain/openjpeg#1621, februari 2026). Ingen publicerad `mupdf-sys` har rättningen.
+2. Några små filer använde 2,5–4,3 GB minne.
+3. Några sidor blev aldrig klara, och blockerade då resten av dokumentet. Flera av dem gick inte heller att avbryta.
+
+**Val**
+- `vendor/mupdf-sys`: craten 0.8.0 oförändrad plus en patch på cirka 150 rader. Den innehåller OpenJPEG-rättningen, ett tak på 2 GB för allt MuPDF allokerar, och att mönster kan avbrytas.
+- En sida får tolkas i högst 30 s, och en ruta ritas i högst 30 s (`CancelToken::with_limit`).
+- `scripts/check-vendor.sh` hämtar craten, kontrollerar SHA-256 och visar att bara patchen skiljer. Körs i CI.
+
+**Alternativ**
+- En gaffel av `mupdf-rs` på GitHub. Kräver ett repo till, och hela MuPDF med undermoduler i varje bygge.
+- En bantad kopia. På Windows bygger craten även OCR- och streckkodsdelarna, så bantning riskerar bygget.
+- Stänga av JPEG 2000. Många skannade dokument använder det.
+
+**Kostnad:** repot växer med 2 729 filer, 64 MB uppackat och cirka 14 MB komprimerat. Uppgraderingar av `mupdf` kräver att mappen byts. När en version med rättningen släpps bör mappen tas bort, förutsatt att minnestaket löses på annat sätt.
+
+**Resultat:** 0 krascher på 2 × 14 716 körningar (hela och skadade filer, två slumpfrön). Regressionstestet kraschar utan patchen. 9 körningar av 14 716 tog längre än testets 40 s.
+
+**Kvar:** enstaka skadade filer fastnar i MuPDF:s reparation vid öppning, eller i textutdrag, där inget går att avbryta. Gränssnittet fungerar då, men en processorkärna är upptagen tills Glimt stängs. Testet täcker inte Windows.
+
+**Egen process för MuPDF** behövs inte nu. Ta upp frågan igen om krascher syns i praktiken.
+
+## D-022 Mätt mot målen inför 0.1.0 (2026-12-20)
+
+M1 Pro, 120 Hz, nätström, skärmen på, `scripts/bench.py` en gång. Kallstart: 20 starter utan fil och 20 med, `--exit-after-first-frame`.
+
+| Mål | Krav | Uppmätt |
+|---|---|---|
+| Kallstart | ≤ 300 ms | median 166 ms (156–180), med fil 172 ms (164–213) |
+| Första sidan, 100 MB | ≤ 150 ms | 33 ms |
+| Första sökträff, 1 000 sidor | ≤ 200 ms | 2,7 ms |
+| Sökning i färdigt index | ≤ 50 ms | 3,5 ms |
+| Scroll och zoom | 60 fps | 117–120 fps |
+| Minne | ca 500 MB | 283–447 MB |
+
+Kallstarten räknas från `main` och med programmet i systemets filcache. Start direkt efter omstart av datorn är inte mätt. De 315–360 ms som mättes i M5 berodde på att datorn var belastad.
+
+`vector` ligger utanför målet för första sidan (314 ms). Filen är gjord för att vara tung och är inte 100 MB-filen som målet gäller.

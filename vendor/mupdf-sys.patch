@@ -1,0 +1,155 @@
+diff -ru a/mupdf/source/fitz/draw-device.c b/mupdf/source/fitz/draw-device.c
+--- a/mupdf/source/fitz/draw-device.c	2026-12-20 16:05:58
++++ b/mupdf/source/fitz/draw-device.c	2026-12-20 16:10:05
+@@ -2964,6 +2964,10 @@
+ 
+ 	fz_try(ctx)
+ 	{
++		/* Glimt: steps close to zero would take hours, and nothing stops them. */
++		if (((double)x1 - x0) * ((double)y1 - y0) > 20e6)
++			fz_throw(ctx, FZ_ERROR_LIMIT, "too many tiles in pattern");
++
+ 		dest = fz_new_pixmap_from_pixmap(ctx, state[1].dest, NULL);
+ 
+ 		shape = fz_new_pixmap_from_pixmap(ctx, state[1].shape, NULL);
+diff -ru a/mupdf/source/pdf/pdf-op-run.c b/mupdf/source/pdf/pdf-op-run.c
+--- a/mupdf/source/pdf/pdf-op-run.c	2026-12-20 16:05:57
++++ b/mupdf/source/pdf/pdf-op-run.c	2026-12-20 16:20:11
+@@ -717,7 +717,7 @@
+ 			pr->gbot = pr->gtop;
+ 
+ 			pdf_gsave(ctx, pr);
+-			pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, NULL, NULL);
++			pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, pr->cookie, NULL); /* Glimt: was NULL, so it could not be stopped */
+ 			pdf_grestore(ctx, pr);
+ 
+ 			while (pr->gtop > pr->gbot)
+@@ -751,6 +751,13 @@
+ 		{
+ 			for (x = x0; x < x1; x++)
+ 			{
++				/* Glimt: there may be billions of them. */
++				if (pr->cookie && pr->cookie->abort)
++				{
++					y = y1 - 1;
++					break;
++				}
++
+ 				/* Calls to pdf_process_contents may cause the
+ 				 * gstate array to be realloced to be larger.
+ 				 * That can invalidate gstate. Hence reload
+@@ -762,7 +769,7 @@
+ 				pr->gbot = pr->gtop;
+ 
+ 				pdf_gsave(ctx, pr);
+-				pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, NULL, NULL);
++				pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, pr->cookie, NULL); /* Glimt: was NULL, so it could not be stopped */
+ 				pdf_grestore(ctx, pr);
+ 
+ 				while (pr->gtop > pr->gbot)
+diff -ru a/mupdf/thirdparty/openjpeg/src/lib/openjp2/j2k.c b/mupdf/thirdparty/openjpeg/src/lib/openjp2/j2k.c
+--- a/mupdf/thirdparty/openjpeg/src/lib/openjp2/j2k.c	2026-12-20 16:05:58
++++ b/mupdf/thirdparty/openjpeg/src/lib/openjp2/j2k.c	2026-12-20 16:05:59
+@@ -5082,12 +5082,15 @@
+ 
+         OPJ_UINT32 l_current_tile_part =
+             l_cstr_index->tile_index[p_j2k->m_current_tile_number].current_tpsno;
+-        l_cstr_index->tile_index[p_j2k->m_current_tile_number].tp_index[l_current_tile_part].end_header
+-            =
+-                l_current_pos;
+-        l_cstr_index->tile_index[p_j2k->m_current_tile_number].tp_index[l_current_tile_part].end_pos
+-            =
+-                l_current_pos + p_j2k->m_specific_param.m_decoder.m_sot_length + 2;
++        /* Glimt: https://github.com/uclouvain/openjpeg/pull/1621 */
++        if (l_cstr_index->tile_index[p_j2k->m_current_tile_number].tp_index &&
++                l_current_tile_part <
++                l_cstr_index->tile_index[p_j2k->m_current_tile_number].nb_tps) {
++            l_cstr_index->tile_index[p_j2k->m_current_tile_number].tp_index[l_current_tile_part].end_header
++                = l_current_pos;
++            l_cstr_index->tile_index[p_j2k->m_current_tile_number].tp_index[l_current_tile_part].end_pos
++                = l_current_pos + p_j2k->m_specific_param.m_decoder.m_sot_length + 2;
++        }
+ 
+         if (OPJ_FALSE == opj_j2k_add_tlmarker(p_j2k->m_current_tile_number,
+                                               l_cstr_index,
+diff -ru a/wrapper/context.c b/wrapper/context.c
+--- a/wrapper/context.c	2026-12-20 16:05:57
++++ b/wrapper/context.c	2026-12-20 16:05:59
+@@ -36,6 +36,68 @@
+         lock,
+         unlock};
+ 
++/* Glimt: an upper limit for what MuPDF may allocate in all, so that a small
++ * file that unpacks to gigabytes gives an error instead of filling the memory.
++ * MuPDF empties its caches and tries again before it gives up. */
++#ifdef _WIN32
++#include <malloc.h>
++#define block_size _msize
++static volatile LONG64 allocated;
++#define add_allocated(n) (InterlockedExchangeAdd64(&allocated, (LONG64)(n)) + (LONG64)(n))
++#else
++#ifdef __APPLE__
++#include <malloc/malloc.h>
++#define block_size malloc_size
++#else
++#include <malloc.h>
++#define block_size malloc_usable_size
++#endif
++static long long allocated;
++#define add_allocated(n) __atomic_add_fetch(&allocated, (long long)(n), __ATOMIC_RELAXED)
++#endif
++#define MAX_ALLOCATED (2048LL << 20)
++
++static void *limited_malloc(void *user, size_t size)
++{
++    void *p;
++    (void)user;
++    if (size > (size_t)MAX_ALLOCATED || add_allocated(0) + (long long)size > MAX_ALLOCATED)
++        return NULL;
++    p = malloc(size);
++    if (p)
++        (void)add_allocated(block_size(p));
++    return p;
++}
++
++static void limited_free(void *user, void *p)
++{
++    (void)user;
++    if (p)
++        (void)add_allocated(-(long long)block_size(p));
++    free(p);
++}
++
++static void *limited_realloc(void *user, void *old, size_t size)
++{
++    long long before = old ? (long long)block_size(old) : 0;
++    void *p;
++    (void)user;
++    if (size > (size_t)MAX_ALLOCATED ||
++        ((long long)size > before && add_allocated(0) + (long long)size - before > MAX_ALLOCATED))
++        return NULL;
++    p = realloc(old, size);
++    if (p)
++        (void)add_allocated((long long)block_size(p) - before);
++    return p;
++}
++
++static const fz_alloc_context limited_alloc =
++    {
++        NULL, /* user */
++        limited_malloc,
++        limited_realloc,
++        limited_free};
++
+ /* Context */
+ void mupdf_drop_base_context(fz_context *ctx)
+ {
+@@ -64,7 +126,7 @@
+         (void)pthread_mutex_init(&mutexes[i], NULL);
+ #endif
+     }
+-    fz_context *ctx = fz_new_context(NULL, &locks, FZ_STORE_DEFAULT);
++    fz_context *ctx = fz_new_context(&limited_alloc, &locks, FZ_STORE_DEFAULT);
+     if (!ctx)
+     {
+         mupdf_drop_base_context(ctx);

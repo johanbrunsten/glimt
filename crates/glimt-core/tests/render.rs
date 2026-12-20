@@ -311,3 +311,62 @@ fn finds_pictures() {
         [(60.0, 222.0, 360.0, 422.0), (400.0, 262.0, 500.0, 322.0)]
     );
 }
+
+/// A JPEG 2000 image with more parts than it declares. The OpenJPEG that
+/// MuPDF 1.27.2 comes with writes outside its memory; `vendor/mupdf-sys.patch`
+/// fixes that. Without the patch this usually ends the test program.
+/// The image is from pdf.js (`bug_jpx.pdf`, Apache-2.0).
+#[test]
+fn survives_a_damaged_jpeg_2000_image() {
+    const IMAGE: &str = "\
+    ff4fff5100290000000000800000004000000000000000000000004000000040000000000000\
+    00000001070101ff52000c00000001000004040001ff5c00044040ff64002500014372656174\
+    6564206279204f70656e4a5045472076657273696f6e20322e352e34ff55000c004000000100\
+    00000100ff90000a00000000001b0000ff93df8050115054afff7fe989607fff90000a000000\
+    00000e0100ff93ff90000a00000000000e0200ff93ff90000a00010000001b0001ff93df8050\
+    115054afff7fe989607fffd9";
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R\n\
+         /Resources << /XObject << /I 5 0 R >> >> >>\nendobj\n\
+         4 0 obj\n<< /Length 29 >>\nstream\nq 128 0 0 64 20 20 cm /I Do Q\nendstream\nendobj\n\
+         5 0 obj\n<< /Type /XObject /Subtype /Image /Width 128 /Height 64 /BitsPerComponent 8\n\
+         /ColorSpace /DeviceGray /Filter [/ASCIIHexDecode /JPXDecode] /Length {} >>\n\
+         stream\n{IMAGE}>\nendstream\nendobj\n\
+         trailer\n<< /Root 1 0 R >>\n",
+        IMAGE.len() + 1
+    );
+    for _ in 0..40 {
+        let doc = MuPdfEngine
+            .open(Source::Bytes(pdf.as_bytes()), None)
+            .unwrap();
+        let token = CancelToken::default();
+        let page = doc.prepare_page(0, &token).unwrap();
+        let image = page.render(2.0, rect(0, 0, 400, 400), &token).unwrap();
+        assert_eq!(image.width, 400);
+    }
+}
+
+/// A few hundred bytes that ask for 40,000 x 40,000 pixels in four colours.
+#[test]
+fn refuses_to_use_gigabytes_of_memory() {
+    let pdf = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R\n\
+         /Resources << /XObject << /I 5 0 R >> >> >>\nendobj\n\
+         4 0 obj\n<< /Length 30 >>\nstream\nq 200 0 0 200 0 0 cm /I Do Q  \nendstream\nendobj\n\
+         5 0 obj\n<< /Type /XObject /Subtype /Image /Width 40000 /Height 40000\n\
+         /BitsPerComponent 8 /ColorSpace /DeviceCMYK /Length 4 >>\n\
+         stream\nABCD\nendstream\nendobj\n\
+         trailer\n<< /Root 1 0 R >>\n";
+    let doc = MuPdfEngine
+        .open(Source::Bytes(pdf.as_bytes()), None)
+        .unwrap();
+    let token = CancelToken::default();
+    let page = doc.prepare_page(0, &token).unwrap();
+    let t = Instant::now();
+    // With or without the image: what matters is that it ends, and soon.
+    let _ = page.render(200.0, rect(0, 0, 500, 500), &token);
+    assert!(t.elapsed() < Duration::from_secs(10));
+}

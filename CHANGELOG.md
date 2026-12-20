@@ -2,9 +2,14 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [Unreleased]
+## [0.1.0]
+
+Första versionen för vardagsbruk.
 
 ### Tillagt
+- M6: hjälpvy med alla kortkommandon (F1 eller **?**).
+- M6: robusthetstest (`scripts/torture.py`) som matar motorn med hela och skadade PDF-filer.
+- M6: `--probe-gpu` mäter även ren ritning.
 - M5: ljust och mörkt gränssnitt som följer systemet eller väljs själv.
 - M5: sidor kan visas normala, inverterade eller i sepia, utan att renderas om. Bilder behåller sina färger när sidan inverteras.
 - M5: flikar, läsplats, zoom, fönster och utseende sparas löpande och kommer tillbaka vid nästa start. De senaste filerna visas när inget är öppet.
@@ -26,6 +31,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - M0: projektskelett, tomt fönster (egui/wgpu, Metal/DX12 med WARP-reserv), MuPDF statiskt länkat, `--selftest`, CI för Windows x64 och macOS arm64, release-flöde för taggar.
 
 ### Rättat
+- M6: en skadad eller preparerad JPEG 2000-bild kunde skriva utanför sitt minne och krascha programmet. Felet finns i OpenJPEG 2.5.4, som följer med MuPDF.
+- M6: filer som packar upp sig till flera GB ger ett fel i stället för att fylla minnet. MuPDF får använda högst 2 GB.
+- M6: en sida som inte är klar efter 30 sekunder avbryts och markeras som felaktig.
 - M3: på Windows kunde programmet krascha när det avslutades medan ett dokument höll på att stängas. Återskapat i tester och mätläge, inte vid vanlig fönsterstängning.
 
 ## [0.0.1-m0] - 2026-12-19

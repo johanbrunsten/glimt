@@ -63,6 +63,23 @@ pub fn lost_files(names: &[String]) -> String {
     text
 }
 
+pub const HELP: &str = "Kortkommandon";
+pub const CLOSE: &str = "Stäng";
+pub const SWITCH_TAB: &str = "Nästa och föregående flik";
+pub const SWITCH_HIT: &str = "Nästa och föregående träff";
+pub const SWITCH_HIT_TYPING: &str = "I sökfältet";
+pub const SCREENFUL: &str = "En skärm ner och upp";
+pub const SCREENFUL_KEYS: &str = "Blanksteg   Skift+Blanksteg";
+pub const ENDS: &str = "Början och slutet";
+pub const ENDS_KEYS: &str = "Home   End";
+pub const ZOOM: &str = "Zooma in och ut";
+pub const SELECT_ALL: &str = "Markera all text";
+pub const COPY: &str = "Kopiera markerad text";
+
+pub fn version(number: &str) -> String {
+    format!("{APP_NAME} {number}")
+}
+
 pub const CLOSE_TAB: &str = "Stäng fliken";
 pub const PANEL: &str = "Sidopanel";
 pub const PANEL_CLOSE: &str = "Stäng sidopanelen";

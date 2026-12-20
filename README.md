@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M5 (teman, sidlägen och sparat tillstånd).** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Den har ljust och mörkt utseende och öppnar flikarna igen där du slutade läsa. Se [milstolparna](#milstolpar).
+> **Status: M6 (härdning inför 0.1.0).** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Den har ljust och mörkt utseende och öppnar flikarna igen där du slutade läsa. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -30,6 +30,8 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - **macOS:** markera en PDF i Finder och tryck **Cmd+I**. Under **Öppna med** väljer du Glimt och klickar **Ändra alla…**.
 
 ## Kortkommandon
+
+Visas även i Glimt med **F1** eller knappen **?**.
 
 | | macOS | Windows |
 |---|---|---|
@@ -72,6 +74,21 @@ Inverterade sidor får mörkt papper och ljus text, men färgerna behåller sin 
 - Glimt skriver bara till en liten inställningsfil, `glimt.conf`. Den ligger i `~/Library/Application Support/Glimt` på macOS och i `%APPDATA%\Glimt` på Windows.
 - I filen finns utseende, fönstrets plats, öppna flikar och **sökvägarna till de 200 senast lästa filerna** med sida och zoom. Inget innehåll och inga lösenord sparas. Ta bort filen när Glimt är stängt för att glömma allt.
 
+## Mätvärden
+
+Medianer eller intervall från en MacBook med M1 Pro och 120 Hz-skärm, 2026-12-20, med skripten i repot. Windows med grafikkort är inte mätt.
+
+| | Mål | Uppmätt |
+|---|---|---|
+| Kallstart till första bildrutan, programmet nyligen kört | ≤ 300 ms | 166 ms |
+| Första sidan, 100 MB-fil | ≤ 150 ms | 33 ms |
+| Första sökträff, 1 000 sidor | ≤ 200 ms | 3 ms |
+| Scroll och zoom | ≥ 60 fps | 117–120 fps |
+| Minne med ett dokument, topp | ca 500 MB | 283–447 MB |
+| Programfilens storlek, macOS | < 30 MB | 14 MB |
+
+Sidor med mycket tung vektorgrafik tar längre, cirka 310 ms för testfilen. En förhandsbild visas först.
+
 ## Kända begränsningar
 
 - **Ingen OCR.** Skannade dokument visas, men det går inte att söka i dem.
@@ -83,7 +100,7 @@ Inverterade sidor får mörkt papper och ljus text, men färgerna behåller sin 
 - **Länkar utan `http://`**, till exempel "www.example.com", tolkas som filer och blockeras.
 - **Flera Glimt samtidigt på Windows:** varje fil som öppnas från Utforskaren startar ett eget fönster. Bara det första sparar sina flikar och inställningar, men läsplatsen sparas från alla.
 - **En fil som redan är öppen** öppnas inte en gång till. Glimt visar dess flik och läser inte om filen.
-- **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar och läsplats löpande, högst en gång i sekunden. Kraschar Glimt inom tio sekunder efter att flikarna har öppnats igen, frågar den innan den försöker på nytt. Separat arbetsprocess är ett möjligt framtida steg.
+- **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar och läsplats löpande, högst en gång i sekunden. Kraschar Glimt inom tio sekunder efter att flikarna har öppnats igen, frågar den innan den försöker på nytt. Över 30 000 körningar med hela och skadade testfiler gav ett minnesfel, som är rättat. Separat arbetsprocess är ett möjligt framtida steg.
 - Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
 
 ## Bygga själv
@@ -111,6 +128,13 @@ Mät öppning, scroll, zoom, hopp och minne. Låt fönstret vara synligt och mas
 scripts/make_corpus.py                # skapar testfiler i bench/corpus/ (ca 250 MB)
 scripts/bench.py                      # alla testfiler, och dina egna i bench/local/
 scripts/bench.py target/release/glimt min-fil.pdf
+```
+
+Leta krascher i PDF-motorn med en mapp full av PDF-filer, hela och slumpmässigt skadade:
+
+```sh
+cargo build --release --example torture
+scripts/torture.py MAPP --damaged 5
 ```
 
 Lägg egna filer i `bench/local/`, som git ignorerar. Skriptet behöver bara Python 3. På Windows: `python scripts\bench.py glimt.exe min-fil.pdf`.
