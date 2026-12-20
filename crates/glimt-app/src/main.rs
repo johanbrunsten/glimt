@@ -20,7 +20,6 @@ mod view;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -111,32 +110,44 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
     Ok(out)
 }
 
-fn main() -> ExitCode {
+/// The longest an open document may delay the end of the process.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+fn main() {
+    let code = run();
+    // Not by returning: that tears down the C runtime under threads that are
+    // still closing a document, which crashes on Windows (D-017).
+    glimt_core::finish_threads(EXIT_WAIT);
+    std::process::exit(code);
+}
+
+/// Returns the exit code.
+fn run() -> i32 {
     let started = *START.get_or_init(Instant::now);
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("glimt: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     if args.help {
         println!("{USAGE}");
-        return ExitCode::SUCCESS;
+        return 0;
     }
     if args.version {
         println!("glimt {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
+        return 0;
     }
     if args.selftest {
         return match glimt_core::selftest::run() {
             Ok(report) => {
                 println!("{report}");
-                ExitCode::SUCCESS
+                0
             }
             Err(e) => {
                 eprintln!("selftest FAILED: {e}");
-                ExitCode::FAILURE
+                1
             }
         };
     }
@@ -144,28 +155,28 @@ fn main() -> ExitCode {
         return match gpu::probe(args.software) {
             Ok(line) => {
                 println!("{line}");
-                ExitCode::SUCCESS
+                0
             }
             Err(e) => {
                 eprintln!("gpu probe FAILED: {e}");
-                ExitCode::FAILURE
+                1
             }
         };
     }
     if let (Some(text), Some(file)) = (&args.measure_search, args.files.first()) {
         return match measure::search(file, text) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(()) => 0,
             Err(e) => {
                 eprintln!("glimt: {e}");
-                ExitCode::FAILURE
+                1
             }
         };
     }
     match run_gui(started, args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("glimt: kunde inte starta fönstret: {e}");
-            ExitCode::FAILURE
+            1
         }
     }
 }

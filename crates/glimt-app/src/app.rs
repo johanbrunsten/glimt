@@ -634,6 +634,17 @@ mod tests {
         app: GlimtApp,
         /// Physical pixels per point and window size, as the OS reports them.
         size: egui::Vec2,
+        /// Last: dropped after the app.
+        _finish: Finish,
+    }
+
+    /// No thread may be inside MuPDF when the test program ends (D-017).
+    struct Finish;
+
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            glimt_core::finish_threads(Duration::from_secs(30));
+        }
     }
 
     impl Harness {
@@ -656,6 +667,7 @@ mod tests {
                 frame: eframe::Frame::_new_kittest(),
                 app,
                 size: egui::vec2(800.0, 600.0),
+                _finish: Finish,
             }
         }
 

@@ -2,6 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::spawn;
 use glimt_core::selftest::SELFTEST_PDF;
 use glimt_core::{
     CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PageText, PdfDocument,
@@ -212,7 +215,7 @@ fn rendered(w: &DocumentWorker) -> RenderJob {
 fn unwanted_jobs_are_cancelled_and_nothing_is_done_twice() {
     let engine = SlowEngine::default();
     let slow = engine.0.clone();
-    let w = DocumentWorker::spawn(engine, "x".into(), || {}).unwrap();
+    let w = spawn(engine, "x".into());
     let job = |page| RenderJob::new(page, 1.0, rect(0, 0, 10, 10));
 
     // Scroll past page 1 while it is being rendered.
@@ -257,7 +260,7 @@ fn unwanted_jobs_are_cancelled_and_nothing_is_done_twice() {
 
 #[test]
 fn reports_every_page_size() {
-    let w = DocumentWorker::spawn(SlowEngine::default(), "x".into(), || {}).unwrap();
+    let w = spawn(SlowEngine::default(), "x".into());
     let mut known = 1;
     while known < 100 {
         match w.wait_event(Duration::from_secs(30)) {

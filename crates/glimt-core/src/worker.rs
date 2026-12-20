@@ -330,11 +330,48 @@ impl Emitter {
     }
 }
 
+/// Document threads of closed documents, which may still be running.
+static CLOSING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Waits until every closed document has let go of its threads and its file,
+/// but not longer than `limit`. Returns whether they have.
+///
+/// Call this before the process ends. Returning from `main` tears down the C
+/// runtime, and a thread that is inside MuPDF at that moment can crash the
+/// process (decision D-017).
+pub fn finish_threads(limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        let mut closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
+        join_finished(&mut closing);
+        if closing.is_empty() {
+            return true;
+        }
+        drop(closing);
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Never waits for work, only for threads on their way out.
+fn join_finished(closing: &mut Vec<JoinHandle<()>>) {
+    for i in (0..closing.len()).rev() {
+        if closing[i].is_finished() {
+            // Also waits for the thread's MuPDF context to be freed.
+            let _ = closing.swap_remove(i).join();
+        }
+    }
+}
+
 /// Handle to a document's threads. Dropping it cancels their work; they end
-/// on their own.
+/// on their own (see [`finish_threads`]).
 pub struct DocumentWorker {
     shared: Arc<Shared>,
     events: Receiver<Event>,
+    /// Ends last of the document's threads.
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for DocumentWorker {
@@ -345,6 +382,9 @@ impl Drop for DocumentWorker {
         self.shared.text_work.notify_all();
         self.shared.search_work.notify_all();
         self.shared.latest_search.fetch_add(1, Ordering::Relaxed);
+        let mut closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
+        join_finished(&mut closing);
+        closing.extend(self.thread.take());
     }
 }
 
@@ -365,10 +405,14 @@ impl DocumentWorker {
             wake: Arc::new(wake),
         };
         let for_thread = shared.clone();
-        thread("glimt-document", move || {
+        let thread = thread("glimt-document", move || {
             document_thread(&engine, &path, &for_thread, &emitter);
         })?;
-        Ok(Self { shared, events })
+        Ok(Self {
+            shared,
+            events,
+            thread: Some(thread),
+        })
     }
 
     /// Answers [`Event::NeedsPassword`].

@@ -3,6 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{spawn, Worker};
 use glimt_core::selftest::SELFTEST_PDF;
 use glimt_core::{
     CancelToken, DocumentWorker, EngineError, Event, MuPdfEngine, PageSize, PageText, PdfDocument,
@@ -34,8 +37,8 @@ impl Drop for TempDir {
     }
 }
 
-fn worker(path: &Path) -> DocumentWorker {
-    let w = DocumentWorker::spawn(MuPdfEngine, path.to_path_buf(), || {}).unwrap();
+fn worker(path: &Path) -> Worker {
+    let w = spawn(MuPdfEngine, path.to_path_buf());
     // The selftest page (298 x 420 pt) at twice its size.
     w.want(vec![job(0, 2.0, 596, 840)]);
     w
@@ -205,10 +208,10 @@ impl PreparedPage for PanickingPage {
 
 #[test]
 fn panics_cost_one_page_only() {
-    let w = DocumentWorker::spawn(PanickingEngine, "open".into(), || {}).unwrap();
+    let w = spawn(PanickingEngine, "open".into());
     assert!(matches!(next(&w), Event::Failed(EngineError::Panicked(m)) if m == "boom"));
 
-    let w = DocumentWorker::spawn(PanickingEngine, "page".into(), || {}).unwrap();
+    let w = spawn(PanickingEngine, "page".into());
     assert!(matches!(
         next(&w),
         Event::Opened { page_count: 3, first_size, .. } if first_size == PageSize::A4

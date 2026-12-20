@@ -2,6 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{spawn, Worker};
 use glimt_core::{
     CancelToken, DocumentWorker, Event, MuPdfEngine, PageHits, PageText, PdfDocument, PdfEngine,
     PreparedPage, Query, SearchProgress, Source,
@@ -15,8 +18,8 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/search.pdf")
 }
 
-fn open(path: &Path) -> DocumentWorker {
-    let worker = DocumentWorker::spawn(MuPdfEngine, path.to_path_buf(), || {}).unwrap();
+fn open(path: &Path) -> Worker {
+    let worker = spawn(MuPdfEngine, path.to_path_buf());
     assert!(matches!(
         worker.wait_event(WAIT),
         Some(Event::Opened { .. })
