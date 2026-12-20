@@ -246,3 +246,18 @@ Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oför
 **Beslut:** CI körs på PR:er, vid versionstaggar och manuellt. Ändringar i enbart dokumentation startar inget. Dependabots PR:er får bara `cargo deny`. Benchmark körs vid taggar och manuellt med `bench=true`.
 
 **Följder:** `main` körs inte efter en sammanslagning, så PR:en måste vara uppdaterad mot `main` när den slås ihop. Fel på Windows syns först när PR:en öppnas. En PR kan bara återanvända byggcache från sig själv och från `main`; kör `gh workflow run CI --ref main` om cachen har gått ut, annars kan Windows-bygget ta upp till en timme. Repot ska vara publikt, eftersom vanliga GitHub-körare då är gratis.
+
+## D-017 Ordnad avslutning av dokumenttrådar (2026-12-20)
+
+**Problem:** på Windows kraschade processen (0xc0000005) när den avslutades medan ett stängt dokuments trådar fortfarande städade i MuPDF. Trolig mekanism: att återvända från `main` river C-biblioteket (statiskt länkat) medan trådarna använder det. Själva kraschplatsen är inte undersökt i avlusare.
+
+**Beslut:** `DocumentWorker` lämnar sin dokumenttråd till en lista när den stängs. `finish_threads(limit)` väntar in dem. Programmet väntar högst en sekund och avslutar sedan med `std::process::exit`, aldrig genom att återvända från `main`. Tester som använder en `DocumentWorker` väntar in trådarna på samma sätt.
+
+**Mätt** (Windows Server 2025 i CI, debugbygge, 40 körningar vardera):
+
+| Fall | Krascher före | Krascher efter |
+|---|---|---|
+| Testprogrammet `search` | 30 | 0 |
+| `--measure-search` | 35 | 0 |
+| Testprogrammet `open` | 0 | 0 |
+| Fönstret stängs efter första bildrutan, 1 000 sidor | 0 | 0 |

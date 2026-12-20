@@ -16,6 +16,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - M1: `--measure-open` och skript för syntetiska testfiler.
 - M0: projektskelett, tomt fönster (egui/wgpu, Metal/DX12 med WARP-reserv), MuPDF statiskt länkat, `--selftest`, CI för Windows x64 och macOS arm64, release-flöde för taggar.
 
+### Rättat
+- M3: på Windows kunde programmet krascha när det avslutades medan ett dokument höll på att stängas. Återskapat i tester och mätläge, inte vid vanlig fönsterstängning.
+
 ## [0.0.1-m0] - 2026-12-19
 
 ### Tillagt
