@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: M3 (sökning).** Glimt öppnar en PDF och låter dig scrolla, zooma, hoppa till en sida och söka. Flikar och textmarkering saknas ännu. Se [milstolparna](#milstolpar).
+> **Status: M4 (flikar, sidopanel och markering).** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Mörkt läge och sparade flikar saknas ännu. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
@@ -36,6 +36,11 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 | Öppna | Cmd+O | Ctrl+O |
 | Zooma | Cmd + plus/minus, Cmd+hjul, nyp | Ctrl + plus/minus, Ctrl+hjul |
 | Anpassa sida / 100 % / anpassa bredd | Cmd+0 / Cmd+1 / Cmd+2 | Ctrl+0 / Ctrl+1 / Ctrl+2 |
+| Nästa / föregående flik | Ctrl+Tab / Ctrl+Skift+Tab, Cmd+Skift+] / Cmd+Skift+[ | Ctrl+Tab / Ctrl+Skift+Tab |
+| Stäng fliken | Cmd+W, mittenklick | Ctrl+W, mittenklick |
+| Visa / dölj sidopanelen | Cmd+B | Ctrl+B |
+| Markera ord / rad / allt | dubbelklick / trippelklick / Cmd+A | dubbelklick / trippelklick / Ctrl+A |
+| Kopiera | Cmd+C | Ctrl+C |
 | Sök / stäng sökningen | Cmd+F / Esc | Ctrl+F / Esc |
 | Nästa / föregående träff | Enter / Skift+Enter, Cmd+G / Cmd+Skift+G | Enter / Skift+Enter, F3 / Skift+F3 |
 | Gå till sida | Cmd+Option+G | Ctrl+G |
@@ -53,7 +58,8 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 ## Integritet och säkerhet
 
 - Glimt gör **aldrig** några nätverksanrop: ingen telemetri och ingen uppdateringskontroll.
-- JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor.
+- JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor. Kommandon för att starta program och inbäddade filer körs inte heller.
+- Länkar ut ur dokumentet öppnas först när du har sett hela adressen och godkänt den. Bara `http`, `https` och `mailto` går att öppna, och då i systemets vanliga program.
 - Glimt skriver bara till en liten inställningsfil i din användarprofil (från version 0.1).
 
 ## Kända begränsningar
@@ -64,6 +70,8 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 - **Skärmläsarstöd** är begränsat. egui har bara delvis stöd via AccessKit.
 - **Tecken med fristående diakriter:** ett "å" som är lagrat som "a" direkt följt av en ring hittas som "å". Ligger ringen någon annanstans i texten, som i vissa äldre filer, hittas ordet inte.
 - **Sökträffar över sidbrytningar** hittas inte.
+- **Länkar utan `http://`**, till exempel "www.example.com", tolkas som filer och blockeras.
+- **En fil som redan är öppen** öppnas inte en gång till. Glimt visar dess flik och läser inte om filen.
 - **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar löpande, så du förlorar nästan ingenting. Separat arbetsprocess är ett möjligt framtida steg.
 - Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
 
@@ -105,6 +113,7 @@ Lägg egna filer i `bench/local/`, som git ignorerar. Skriptet behöver bara Pyt
 | `--exit-after-first-frame` | Avsluta efter första bildrutan (mätning) |
 | `--measure-open N FIL` | Öppna filen N gånger i samma fönster och skriv ut tiden till första sidan |
 | `--measure-scroll FIL` | Scrolla, zooma och hoppa automatiskt och skriv ut bildfrekvens och väntetider |
+| `--measure-tabs FIL FIL …` | Byt flik 30 gånger under textinläsningen och 30 gånger efter, skriv ut tiderna |
 | `--measure-search TEXT FIL` | Mät textindex, första träff och sökning, utan fönster |
 | `--software` | Tvinga programvarurendering (WARP på Windows) |
 

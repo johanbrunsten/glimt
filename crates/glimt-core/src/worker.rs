@@ -9,7 +9,8 @@
 //!   far, and in the rest as they come (decision D-015).
 //!
 //! Indexing starts by itself but waits while pages are being rendered,
-//! unless a search needs it.
+//! unless a search needs it. Documents in the background are indexed one at
+//! a time, while no other document is being rendered (decision D-018).
 //!
 //! The UI never blocks. Each frame it states everything it wants, most
 //! urgent first ([`DocumentWorker::want`]); jobs it no longer wants are
@@ -27,7 +28,7 @@ use crate::index::{Hit, IndexedPage, Query};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -51,6 +52,35 @@ pub const MAX_HITS: usize = 100_000;
 /// without reporting.
 const SEARCH_BATCH: usize = 64;
 const REPORT_EVERY: Duration = Duration::from_millis(8);
+
+/// How often a document in the background asks whether it is its turn.
+const TURN_EVERY: Duration = Duration::from_millis(10);
+
+/// Documents in the foreground with something to render.
+static RENDERING: AtomicUsize = AtomicUsize::new(0);
+/// Whether a document in the background is interpreting a page.
+static TURN_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// The right to interpret a page for the index.
+struct Turn {
+    background: bool,
+}
+
+impl Turn {
+    fn take(background: bool) -> Option<Self> {
+        let free = !background
+            || RENDERING.load(Ordering::Relaxed) == 0 && !TURN_TAKEN.swap(true, Ordering::Acquire);
+        free.then_some(Self { background })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.background {
+            TURN_TAKEN.store(false, Ordering::Release);
+        }
+    }
+}
 
 /// One piece of a page at one scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,6 +213,10 @@ struct Running {
 #[derive(Default)]
 struct State {
     closed: bool,
+    /// Not on screen.
+    background: bool,
+    /// Counted in [`RENDERING`].
+    counted: bool,
     password: Option<String>,
     /// Jobs not started, most urgent first.
     wanted: Vec<RenderJob>,
@@ -207,7 +241,29 @@ struct State {
     search: Option<Search>,
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        if self.counted {
+            RENDERING.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl State {
+    /// To be called when `wanted`, `running` or `background` has changed.
+    fn count(&mut self) {
+        let rendering = !(self.wanted.is_empty() && self.running.is_empty());
+        let counted = rendering && !self.background;
+        if counted != self.counted {
+            self.counted = counted;
+            if counted {
+                RENDERING.fetch_add(1, Ordering::Relaxed);
+            } else {
+                RENDERING.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn close(&mut self) {
         self.closed = true;
         self.wanted.clear();
@@ -215,6 +271,7 @@ impl State {
         self.wanted_links.clear();
         self.index_queue.clear();
         self.search = None;
+        self.count();
         for running in &self.running {
             running.cancel.cancel();
         }
@@ -324,6 +381,13 @@ fn wait<'a>(condition: &Condvar, state: MutexGuard<'a, State>) -> MutexGuard<'a,
     condition
         .wait(state)
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wait_briefly<'a>(condition: &Condvar, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+    condition
+        .wait_timeout(state, TURN_EVERY)
+        .unwrap_or_else(PoisonError::into_inner)
+        .0
 }
 
 /// Sends events and wakes the UI.
@@ -465,11 +529,22 @@ impl DocumentWorker {
                     .iter()
                     .any(|r| r.job == *job && !r.cancel.is_cancelled())
         });
+        state.count();
         state.cancel_preparing();
         drop(state);
         // Also when nothing is wanted: then there is time for indexing.
         self.shared.document_work.notify_all();
         self.shared.render_work.notify_all();
+    }
+
+    /// Says whether the document is out of sight. Its text is then read when
+    /// that disturbs nobody.
+    pub fn set_background(&self, background: bool) {
+        let mut state = self.shared.lock();
+        state.background = background;
+        state.count();
+        drop(state);
+        self.shared.document_work.notify_all();
     }
 
     /// Replaces the pages whose text is wanted, most urgent first. The text
@@ -672,6 +747,7 @@ fn serve(
     let mut sized = 1;
     let mut outlined = false;
     loop {
+        let mut my_turn = None;
         let mut state = shared.lock();
         let next = loop {
             if state.closed {
@@ -689,7 +765,8 @@ fn serve(
             if !outlined {
                 break Task::Outline;
             }
-            if let Some(page) = state.next_to_index() {
+            let turn = Turn::take(state.background);
+            if let Some(page) = turn.as_ref().and_then(|_| state.next_to_index()) {
                 match state.pages.get(&page) {
                     Some(Prepared::Ready(ready)) => {
                         let ready = ready.clone();
@@ -698,10 +775,18 @@ fn serve(
                         continue;
                     }
                     // The text thread handles failed pages too.
-                    _ => break Task::Prepare(page, Purpose::Index),
+                    _ => {
+                        my_turn = turn;
+                        break Task::Prepare(page, Purpose::Index);
+                    }
                 }
             }
-            state = wait(&shared.document_work, state);
+            drop(turn);
+            state = if state.background && state.unindexed > 0 {
+                wait_briefly(&shared.document_work, state)
+            } else {
+                wait(&shared.document_work, state)
+            };
         };
 
         let (page, purpose) = match next {
@@ -746,6 +831,7 @@ fn serve(
         state.preparing = Some((page, purpose, cancel.clone()));
         drop(state);
         let result = guarded(|| doc.prepare_page(page, &cancel));
+        drop(my_turn);
 
         let mut state = shared.lock();
         state.preparing = None;
@@ -815,6 +901,7 @@ fn fail_page(state: &mut State, page: usize) {
     state.pages.insert(page, Prepared::Failed);
     state.recent.retain(|p| *p != page);
     state.wanted.retain(|j| j.page != page);
+    state.count();
 }
 
 fn render_thread(shared: &Shared, out: &Emitter) {
@@ -855,6 +942,7 @@ fn render_thread(shared: &Shared, out: &Emitter) {
 
         state = shared.lock();
         state.running.retain(|r| r.id != id);
+        state.count();
         if state.running.is_empty() && state.wanted.is_empty() {
             // Time for indexing.
             shared.document_work.notify_all();

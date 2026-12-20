@@ -106,6 +106,8 @@ pub struct Document {
     copying: bool,
     /// When the view last moved.
     moved: Instant,
+    /// Another tab is shown.
+    suspended: bool,
     /// Thumbnails that the side panel shows in this frame.
     thumbnails: Vec<RenderJob>,
     worker: DocumentWorker,
@@ -157,6 +159,7 @@ impl Document {
             drag: None,
             copying: false,
             moved: requested,
+            suspended: false,
             thumbnails: Vec::new(),
             worker,
             opened: None,
@@ -574,6 +577,8 @@ impl Document {
         self.thumbnails.clear();
         self.wanted.clear();
         self.worker.want(Vec::new());
+        self.worker.set_background(true);
+        self.suspended = true;
     }
 
     /// Zooms around the middle of the window.
@@ -685,6 +690,9 @@ impl Document {
     pub fn update(&mut self, ctx: &egui::Context, area: Rect) {
         let Some(view) = &mut self.view else { return };
         view.resize(area.size());
+        if std::mem::take(&mut self.suspended) {
+            self.worker.set_background(false);
+        }
         self.reveal_match();
         let Some(view) = &self.view else { return };
         let y = view.y();

@@ -261,3 +261,16 @@ Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oför
 | `--measure-search` | 35 | 0 |
 | Testprogrammet `open` | 0 | 0 |
 | Fönstret stängs efter första bildrutan, 1 000 sidor | 0 | 0 |
+
+## D-018 Flikar, länkar och bakgrundsarbete (2026-12-20)
+
+**Val**
+- Filer öppnas en i taget i en kö. En fil som redan är öppen visas i sin flik i stället för att öppnas igen.
+- Bara den aktiva fliken renderar. När en flik lämnas behålls en förhandsbild av de synliga sidorna och övriga texturer släpps.
+- Dokument i bakgrunden textindexeras en sida i taget sammanlagt, och bara när inget dokument i förgrunden renderar. Utan den regeln tog ett byte till skarp sida i median 58–65 ms med 3 flikar och 189–229 ms med 10 medan texten lästes in. Med den tar det 19–23 ms, lika mycket som när inläsningen är klar (M1 Pro, `text-1000`).
+- Länkar ut ur dokumentet går genom en egen typ, `external::Address`, som bara går att skapa för `http`, `https` och `mailto`. Den öppnas av systemet efter godkännande. Allt annat visas som blockerat.
+
+**Känt förhållande**
+- Kan ett fönster inte ritas (skärmen av eller låst) hoppar egui-wgpu 0.38.1 ur bildrutan innan texturer släpps (`winit.rs`). Minnet växer då för varje flikbyte, 17 MB i mätningen, och upp till 10 GB efter 600 byten. Byten sker i praktiken bara när fönstret syns, så vi bygger inte runt det. När bildrutorna ritas klart planar minnet ut: 320–580 MB under 600 byten, mätt med en skärmbild per bildruta.
+- Första minnesmätningen med synligt fönster gav 217 MB med 3 flikar och 296 MB med 10, före regeln om bakgrundsindexering.
+- Innehållsförteckningar med 1 000 och 10 000 rubriker lästes på 3,8 och 19,5 ms.

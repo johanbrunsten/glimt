@@ -9,6 +9,8 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Trådmodell (D-011): en dokumenttråd tolkar sidor, en pool rastrerar rutor. UI:t skickar varje bildruta en prioriterad önskelista (`DocumentWorker::want`).
 - Avslutning (D-017): `main` får inte återvända medan dokumenttrådar lever; använd `finish_threads`. Det gäller även tester.
 - Sökning (D-015): matchningsreglerna finns i `glimt-core/src/index.rs`. Indexering väntar medan sidor renderas, om ingen söker. Teckenpositioner hämtas per sida vid behov och lagras aldrig för hela dokumentet.
+- Flikar (D-018): bara den aktiva fliken renderar. Övriga behåller en förhandsbild (`Document::suspend`) och textindexeras en i taget när ingen annan renderar (`DocumentWorker::set_background`). Externa adresser går bara via `glimt-app/src/external.rs`.
+- Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).
 

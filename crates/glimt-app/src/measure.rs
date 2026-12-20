@@ -180,11 +180,13 @@ impl ScrollTest {
 }
 
 /// `--measure-tabs`: goes round the tabs and times how long it takes until
-/// each is sharp on screen.
+/// each is sharp on screen. First at once, while the text of the others is
+/// being read, then when all of it is.
 #[derive(Default)]
 pub struct TabTest {
     since: Option<Instant>,
     times: Vec<f64>,
+    rested: bool,
 }
 
 impl TabTest {
@@ -202,12 +204,24 @@ impl TabTest {
         }
         if self.times.len() == SWITCHES {
             if let Some((min, median, max)) = summary(&self.times) {
+                let name = if self.rested {
+                    "tab_switch"
+                } else {
+                    "tab_switch_reading"
+                };
+                let tabs = tabs.len();
                 println!(
-                    "tab_switch median={median:.1} ms min={min:.1} max={max:.1} tabs={} n={SWITCHES}",
-                    tabs.len()
+                    "{name} median={median:.1} ms min={min:.1} max={max:.1} tabs={tabs} n={SWITCHES}"
                 );
             }
-            return true;
+            if self.rested {
+                return true;
+            }
+            self.times.clear();
+            self.rested = true;
+        }
+        if self.rested && tabs.iter_mut().any(|d| d.search.indexed.is_none()) {
+            return false;
         }
         self.since = Some(Instant::now());
         tabs.step(true);
