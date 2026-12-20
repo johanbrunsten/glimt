@@ -9,9 +9,10 @@
 //! only matters for overprint simulation, which is not used.
 
 use crate::cancel::CancelToken;
-use crate::engine::{EngineError, PixelRect, RgbaImage};
-use mupdf::{Colorspace, Context, Cookie, DisplayList, Matrix};
+use crate::engine::{Action, EngineError, Link, OutlineItem, PixelRect, RgbaImage};
+use mupdf::{Colorspace, Context, Cookie, DisplayList, Document, Matrix, Page};
 use mupdf_sys as sys;
+use std::ffi::{c_char, CStr};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -39,6 +40,12 @@ raw_pointer!(raw_context, Context, sys::fz_context);
 raw_pointer!(raw_cookie, Cookie, sys::fz_cookie);
 raw_pointer!(raw_list, DisplayList, sys::fz_display_list);
 raw_pointer!(raw_colorspace, Colorspace, sys::fz_colorspace);
+raw_pointer!(raw_document, Document, sys::fz_document);
+raw_pointer!(raw_page, Page, sys::fz_page);
+
+/// More entries than this are not a table of contents but a trap.
+const MAX_OUTLINE: usize = 100_000;
+const MAX_LINKS: usize = 10_000;
 
 /// This thread's MuPDF context.
 fn context() -> *mut sys::fz_context {
@@ -174,6 +181,115 @@ pub fn rasterize(
             pixels,
         })
     }
+}
+
+/// Copies a C string that may be null, which `mupdf`'s own functions for
+/// outlines do not expect.
+///
+/// # Safety
+/// `s` is null or a valid C string.
+unsafe fn string(s: *const c_char) -> Option<String> {
+    // SAFETY: as above.
+    (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
+}
+
+/// Where `uri` leads, given the page and height that MuPDF found for it.
+fn action(uri: String, page: i32, y: f32, pages: usize) -> Option<Action> {
+    match usize::try_from(page) {
+        Ok(page) if page < pages => Some(Action::Page {
+            page,
+            y: y.is_finite().then_some(y),
+        }),
+        // "#..." is a place in this document that does not exist.
+        _ if uri.is_empty() || uri.starts_with('#') => None,
+        _ => Some(Action::Uri(uri)),
+    }
+}
+
+/// The table of contents of a document with `pages` pages.
+pub fn outline(doc: &Document, pages: usize) -> Result<Vec<OutlineItem>, EngineError> {
+    let ctx = context();
+    let mut error = null_mut();
+    let mut items = Vec::new();
+    // SAFETY: the document is valid and belongs to this thread, and the call
+    // reports exceptions through `error`. The tree stays valid, and is only
+    // read, until it is dropped below. PDF documents have one chapter, so
+    // the page in it is the page number.
+    unsafe {
+        let root = sys::mupdf_load_outline(ctx, raw_document(doc), &mut error);
+        check(error)?;
+        let (mut node, mut parents) = (root.cast_const(), Vec::new());
+        while items.len() < MAX_OUTLINE {
+            let Some(item) = node.as_ref() else {
+                match parents.pop() {
+                    Some(next) => node = next,
+                    None => break,
+                }
+                continue;
+            };
+            let uri = string(item.uri).unwrap_or_default();
+            items.push(OutlineItem {
+                title: string(item.title).unwrap_or_default(),
+                depth: parents.len(),
+                open: item.is_open() != 0,
+                action: action(uri, item.page.page, item.y, pages),
+            });
+            if item.down.is_null() {
+                node = item.next;
+            } else {
+                parents.push(item.next.cast_const());
+                node = item.down;
+            }
+        }
+        sys::fz_drop_outline(ctx, root);
+    }
+    Ok(items)
+}
+
+/// The links on `page`, whose corner is at `origin`.
+pub fn links(
+    doc: &Document,
+    page: &Page,
+    origin: (f32, f32),
+    pages: usize,
+) -> Result<Vec<Link>, EngineError> {
+    let ctx = context();
+    let mut error = null_mut();
+    let mut links = Vec::new();
+    // SAFETY: as in `outline`.
+    unsafe {
+        let first = sys::mupdf_load_links(ctx, raw_page(page), &mut error);
+        check(error)?;
+        let mut node = first.cast_const();
+        while let Some(link) = node.as_ref().filter(|_| links.len() < MAX_LINKS) {
+            node = link.next;
+            let Some(uri) = string(link.uri) else {
+                continue;
+            };
+            let (mut to, mut y) = (-1, f32::NAN);
+            if sys::fz_is_external_link(ctx, link.uri) == 0 {
+                let mut error = null_mut();
+                let dest =
+                    sys::mupdf_resolve_link_dest(ctx, raw_document(doc), link.uri, &mut error);
+                // A broken link is no reason to lose the others.
+                if check(error).is_ok() {
+                    (to, y) = (dest.loc.page, dest.y);
+                }
+            }
+            let r = link.rect;
+            links.extend(action(uri, to, y, pages).map(|action| Link {
+                area: (
+                    r.x0 - origin.0,
+                    r.y0 - origin.1,
+                    r.x1 - origin.0,
+                    r.y1 - origin.1,
+                ),
+                action,
+            }));
+        }
+        sys::fz_drop_link(ctx, first);
+    }
+    Ok(links)
 }
 
 /// Keeps MuPDF's cache within bounds. Cheap when it already is.

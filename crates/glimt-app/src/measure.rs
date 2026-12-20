@@ -179,6 +179,56 @@ impl ScrollTest {
     }
 }
 
+/// `--measure-tabs`: goes round the tabs and times how long it takes until
+/// each is sharp on screen. First at once, while the text of the others is
+/// being read, then when all of it is.
+#[derive(Default)]
+pub struct TabTest {
+    since: Option<Instant>,
+    times: Vec<f64>,
+    rested: bool,
+}
+
+impl TabTest {
+    /// One step per frame. Returns whether the test is finished.
+    pub fn step(&mut self, tabs: &mut crate::tabs::Tabs) -> bool {
+        const SWITCHES: usize = 30;
+        let Some(doc) = tabs.current() else {
+            return true;
+        };
+        if doc.quality != Quality::Sharp {
+            return false;
+        }
+        if let Some(since) = self.since.take() {
+            self.times.push(ms(since.elapsed()));
+        }
+        if self.times.len() == SWITCHES {
+            if let Some((min, median, max)) = summary(&self.times) {
+                let name = if self.rested {
+                    "tab_switch"
+                } else {
+                    "tab_switch_reading"
+                };
+                let tabs = tabs.len();
+                println!(
+                    "{name} median={median:.1} ms min={min:.1} max={max:.1} tabs={tabs} n={SWITCHES}"
+                );
+            }
+            if self.rested {
+                return true;
+            }
+            self.times.clear();
+            self.rested = true;
+        }
+        if self.rested && tabs.iter_mut().any(|d| d.search.indexed.is_none()) {
+            return false;
+        }
+        self.since = Some(Instant::now());
+        tabs.step(true);
+        false
+    }
+}
+
 /// `--measure-search`: times the index and the search, without a window.
 pub fn search(path: &Path, text: &str) -> Result<(), String> {
     const RUNS: usize = 20;

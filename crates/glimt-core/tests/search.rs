@@ -247,3 +247,17 @@ fn the_whole_document_is_indexed_without_a_search() {
         }
     }
 }
+
+/// In the background the text is read too, also by several at once.
+#[test]
+fn documents_in_the_background_are_indexed() {
+    let file = Numbered::new("background", 60);
+    let workers: Vec<_> = (0..4).map(|_| open(&file.0)).collect();
+    for worker in &workers {
+        worker.set_background(true);
+    }
+    for worker in &workers {
+        while !matches!(worker.wait_event(WAIT).unwrap(), Event::Indexed { .. }) {}
+        assert_eq!(count(worker, "sida 37", true), 1);
+    }
+}

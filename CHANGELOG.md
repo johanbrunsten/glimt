@@ -5,6 +5,11 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Tillagt
+- M4: flera dokument i flikar som går att flytta, stänga och byta mellan med tangentbordet.
+- M4: sidopanel med miniatyrer, innehållsförteckning och sökning (Ctrl/Cmd+B).
+- M4: markera text över rader och sidor, dubbelklick för ord, trippelklick för rad, och kopiera.
+- M4: klickbara länkar. Adresser utanför dokumentet visas i sin helhet och öppnas först efter godkännande.
+- M4: `--measure-tabs`.
 - M3: sökning i hela dokumentet (Ctrl/Cmd+F) med träfflista, träffräknare, markering på sidan och "Hela ord". Träffar visas medan texten fortfarande läses in.
 - M3: sökningen hittar ligaturer, avstavade ord och å/ä/ö oavsett hur de är lagrade.
 - M3: `--measure-search`, och sökmått i `scripts/bench.py`.

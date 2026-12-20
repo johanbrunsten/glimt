@@ -210,6 +210,24 @@ impl View {
         self.scroll_to(self.top(page.min(self.sizes.len() - 1)) - GAP);
     }
 
+    /// Puts a place `y` PDF points down on a page near the top edge.
+    pub fn go_to_place(&mut self, page: usize, y: f32) {
+        let page = page.min(self.sizes.len() - 1);
+        let y = f64::from(y.clamp(0.0, self.sizes[page].height));
+        self.scroll_to(self.top(page) + y * self.zoom - GAP);
+    }
+
+    /// The page at a point in the viewport, and the place on it in PDF
+    /// points from its corner. The place may be outside the page.
+    pub fn page_point(&self, at: Vec2) -> (usize, (f32, f32)) {
+        let slack = (f64::from(self.viewport.y) - self.total_height()).max(0.0);
+        let page = self.page_at(self.y() + f64::from(at.y) - slack / 2.0);
+        let placed = self.place(page);
+        let x = (f64::from(at.x) - placed.x) / self.zoom;
+        let y = (f64::from(at.y) - placed.y) / self.zoom;
+        (page, (x as f32, y as f32))
+    }
+
     /// Brings part of a page, in PDF points from its corner, into view with
     /// some space around it. Does not move if it already is.
     pub fn show_area(&mut self, page: usize, (left, top, right, bottom): (f32, f32, f32, f32)) {

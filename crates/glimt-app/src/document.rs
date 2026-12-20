@@ -2,17 +2,23 @@
 //! cache and the password prompt.
 
 use crate::app::ACCENT;
+use crate::panel::Outline;
 use crate::search::{Action, Search};
+use crate::selection::{Drag, Selection, Unit};
 use crate::strings;
+use crate::texts::Texts;
 use crate::tiles::{self, TileCache, PAPER};
 use crate::view::{Fit, Placed, View, ACTUAL_SIZE};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Shape,
     Stroke, Vec2,
 };
-use glimt_core::{DocumentWorker, EngineError, Event, MuPdfEngine, Quad, RenderJob};
-use std::collections::HashSet;
+use glimt_core::{
+    Action as Target, DocumentWorker, EngineError, Event, Link, MuPdfEngine, Quad, RenderJob,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long the zoom must be stable before pages are rendered for it.
@@ -24,11 +30,21 @@ const PREVIEW_AFTER: Duration = Duration::from_millis(100);
 const UPLOAD_PER_FRAME: usize = 24 * 1024 * 1024;
 /// Previews are kept ready for this many pages in each direction.
 const PREVIEW_PAGES: usize = 6;
-/// Matches are located this many pages before they scroll into view.
-const MARKED_PAGES: usize = 2;
+/// Text and links are kept for this many pages around the screen.
+const NEAR_PAGES: usize = 2;
+/// Text and links are fetched when the view has stood still this long.
+const STILL: Duration = Duration::from_millis(60);
+/// Clicks closer than this belong together.
+const MULTI_CLICK: f64 = 0.4;
+/// Moving the pointer further than this is dragging, not clicking.
+const CLICK_RADIUS: f32 = 4.0;
+/// Selected text. Not the accent colour, which marks matches.
+const SELECTED: Color32 = Color32::from_rgba_unmultiplied_const(0x4A, 0x78, 0xB8, 0x55);
 /// Points per press of an arrow key.
 const ARROW_STEP: f64 = 80.0;
 const SCROLLBAR: f32 = 10.0;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The time from "open" to the first page, by stage.
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,7 +72,18 @@ pub enum Quality {
     Sharp,
 }
 
+/// The latest press of the button on the pages.
+struct Press {
+    at: egui::Pos2,
+    time: f64,
+    /// Clicks in a row, this one included.
+    clicks: usize,
+    moved: bool,
+}
+
 pub struct Document {
+    /// Different for every document opened.
+    pub id: u64,
     pub path: PathBuf,
     pub name: String,
     pub requested: Instant,
@@ -65,6 +92,24 @@ pub struct Document {
     pub timing: OpenTiming,
     pub quality: Quality,
     pub search: Search,
+    /// The table of contents, once read.
+    pub outline: Option<Outline>,
+    pub selection: Option<Selection>,
+    /// An address the reader clicked; the app asks before opening it.
+    pub leave: Option<String>,
+    texts: Texts,
+    links: HashMap<usize, Vec<Link>>,
+    links_asked: Vec<usize>,
+    press: Option<Press>,
+    drag: Option<Drag>,
+    /// Copy the selection as soon as all of its text is known.
+    copying: bool,
+    /// When the view last moved.
+    moved: Instant,
+    /// Another tab is shown.
+    suspended: bool,
+    /// Thumbnails that the side panel shows in this frame.
+    thumbnails: Vec<RenderJob>,
     worker: DocumentWorker,
     opened: Option<Instant>,
     cache: TileCache,
@@ -95,6 +140,7 @@ impl Document {
         let worker =
             DocumentWorker::spawn(MuPdfEngine, path.clone(), move || ctx.request_repaint())?;
         Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: file_name(&path),
             path,
             requested,
@@ -103,6 +149,18 @@ impl Document {
             timing: OpenTiming::default(),
             quality: Quality::Blank,
             search: Search::default(),
+            outline: None,
+            selection: None,
+            leave: None,
+            texts: Texts::default(),
+            links: HashMap::new(),
+            links_asked: Vec::new(),
+            press: None,
+            drag: None,
+            copying: false,
+            moved: requested,
+            suspended: false,
+            thumbnails: Vec::new(),
             worker,
             opened: None,
             cache: TileCache::default(),
@@ -120,6 +178,7 @@ impl Document {
 
     /// Handles worker events. `Err` means the document could not be opened.
     pub fn poll(&mut self, ctx: &egui::Context) -> Result<(), EngineError> {
+        self.copy_when_known(ctx);
         let mut uploaded = 0;
         while uploaded < UPLOAD_PER_FRAME {
             let Some(event) = self.worker.try_event() else {
@@ -161,7 +220,12 @@ impl Document {
                     );
                     self.failed.insert(page);
                 }
-                Event::Text { page, text } => self.search.receive_text(page, text),
+                Event::Text { page, text } => self.texts.receive(page, text),
+                Event::Links { page, links } => {
+                    self.links_asked.retain(|p| *p != page);
+                    self.links.insert(page, links);
+                }
+                Event::Outline { items, .. } => self.outline = Some(Outline::new(items)),
                 Event::Indexed { text, .. } => self.search.indexed = Some(text),
                 Event::Search(progress) => {
                     let pages = self.page_count();
@@ -250,7 +314,9 @@ impl Document {
 
     /// Goes to the chosen match when its place is known.
     fn reveal_match(&mut self) {
-        let (Some(view), Some((page, quads))) = (&mut self.view, self.search.take_reveal()) else {
+        let (Some(view), Some((page, quads))) =
+            (&mut self.view, self.search.take_reveal(&self.texts))
+        else {
             return;
         };
         self.glide = 0.0;
@@ -262,6 +328,257 @@ impl Document {
             Some(area) => view.show_area(page, area),
             None => view.go_to_page(page),
         }
+    }
+
+    fn follow(&mut self, target: Target) {
+        match target {
+            Target::Page { page, y: None } => self.go_to_page(page),
+            Target::Page { page, y: Some(y) } => {
+                self.glide = 0.0;
+                if let Some(view) = &mut self.view {
+                    view.go_to_place(page, y);
+                }
+            }
+            Target::Uri(uri) => self.leave = Some(uri),
+        }
+    }
+
+    /// Goes to an entry in the table of contents.
+    pub fn go_to_entry(&mut self, number: usize) {
+        let target = self.outline.as_ref().and_then(|o| o.target(number));
+        if let Some(target) = target {
+            self.follow(target);
+        }
+    }
+
+    /// Asks for text and links where they are needed.
+    fn want_details(&mut self, ctx: &egui::Context) {
+        let Some(view) = &self.view else { return };
+        let visible = view.visible();
+        let near = visible.start.saturating_sub(NEAR_PAGES)
+            ..(visible.end + NEAR_PAGES).min(view.page_count());
+        let still = match STILL.checked_sub(self.moved.elapsed()) {
+            Some(wait) if !wait.is_zero() => {
+                ctx.request_repaint_after(wait);
+                false
+            }
+            _ => self.pending.is_none(),
+        };
+
+        let reveal = self.search.reveal.map(|(page, _)| page);
+        let mut texts: Vec<usize> = reveal.into_iter().collect();
+        texts.extend(near.clone().filter(|page| {
+            let needed = self.search.open && self.search.has_hits(*page)
+                || self.selection.is_some() && visible.contains(page)
+                || still && visible.contains(page);
+            needed && Some(*page) != reveal
+        }));
+        self.texts
+            .want(&self.worker, texts, |page| near.contains(&page));
+
+        self.links.retain(|page, _| near.contains(page));
+        if still {
+            let links: Vec<usize> = visible.filter(|p| !self.links.contains_key(p)).collect();
+            if links != self.links_asked {
+                self.links_asked.clone_from(&links);
+                self.worker.want_links(links);
+            }
+        }
+    }
+
+    fn link_at(&self, (page, point): (usize, (f32, f32))) -> Option<&Link> {
+        let links = self.links.get(&page)?;
+        links.iter().rev().find(|l| l.contains(point))
+    }
+
+    /// Selecting text and following links with the pointer.
+    fn point(&mut self, ui: &mut egui::Ui, area: Rect) {
+        // Not focusable with Tab: the keys that scroll work anyway.
+        let response = ui.interact(
+            area,
+            ui.scope_id().with("pages"),
+            Sense::CLICK | Sense::DRAG,
+        );
+        let (pressed, at, shift, time, dt) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.latest_pos(),
+                i.modifiers.shift,
+                i.time,
+                i.stable_dt.min(0.1),
+            )
+        });
+        let Some(at) = at else { return };
+        let Some(view) = &mut self.view else { return };
+        let down = response.is_pointer_button_down_on();
+
+        // A quick click can begin and end in the same frame.
+        if pressed && (down || response.clicked()) {
+            let from = view.page_point(at - area.min);
+            let clicks = match &self.press {
+                Some(p) if time - p.time < MULTI_CLICK && p.at.distance(at) < CLICK_RADIUS => {
+                    p.clicks + 1
+                }
+                _ => 1,
+            };
+            self.press = Some(Press {
+                at,
+                time,
+                clicks,
+                moved: false,
+            });
+            self.drag = Some(match self.selection {
+                Some(old) if shift => Drag::extend(old.anchor, from),
+                _ => Drag::new(from, Unit::of_clicks(clicks)),
+            });
+            if !shift {
+                self.selection = None;
+            }
+        }
+
+        if let (Some(drag), Some(press)) = (&mut self.drag, &mut self.press) {
+            press.moved |= press.at.distance(at) > CLICK_RADIUS;
+            if down && press.moved {
+                // Outside the window the pages scroll, faster further away.
+                let beyond = (at.y - area.max.y).max(0.0) - (area.min.y - at.y).max(0.0);
+                if beyond != 0.0 {
+                    self.glide = 0.0;
+                    view.scroll_by(f64::from((beyond * 12.0).clamp(-4000.0, 4000.0) * dt));
+                    ui.ctx().request_repaint();
+                }
+            }
+            if press.moved || shift || drag.unit != Unit::Character {
+                let inside = area.clamp(at);
+                let to = view.page_point(inside - area.min);
+                let texts = &self.texts;
+                if let Some(selection) = drag.select(to, |page| texts.get(page)) {
+                    self.selection = Some(selection).filter(|s| !s.is_empty());
+                }
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            if !down {
+                let clicked = response.clicked() && !press.moved && press.clicks == 1 && !shift;
+                let from = drag.from;
+                self.drag = None;
+                if clicked {
+                    if let Some(target) = self.link_at(from).map(|l| l.action.clone()) {
+                        self.follow(target);
+                    }
+                }
+            }
+        } else if response.hovered() {
+            let to = view.page_point(at - area.min);
+            if let Some(link) = self.link_at(to) {
+                let hint = match &link.action {
+                    Target::Page { page, .. } => strings::page_number(page + 1),
+                    Target::Uri(uri) => uri.chars().take(200).collect(),
+                };
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                response.on_hover_text_at_pointer(hint);
+            } else if self.texts.get(to.0).is_some_and(|t| t.is_text(to.1)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn knows_text(&self, page: usize) -> bool {
+        self.texts.get(page).is_some()
+    }
+
+    /// The first line of text on a page and its place.
+    #[cfg(test)]
+    pub fn first_line(&self, page: usize) -> Option<((f32, f32, f32, f32), String)> {
+        let text = self.texts.get(page)?;
+        let end = text.text.find('\n')?;
+        let quad = *text.quads(0..u32::try_from(end).ok()?).first()?;
+        Some((quad.bounds(), text.text[..end].into()))
+    }
+
+    #[cfg(test)]
+    pub fn link_count(&self, page: usize) -> usize {
+        self.links.get(&page).map_or(0, Vec::len)
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self, page: usize) -> Vec<(Quad, bool)> {
+        self.search.marks(page, &self.texts)
+    }
+
+    pub fn select_all(&mut self) {
+        self.drag = None;
+        self.selection = Some(Selection::all(self.page_count()));
+    }
+
+    /// Copies the selected text. If some of it is not read yet, it is copied
+    /// when it is.
+    pub fn copy(&mut self, ctx: &egui::Context) {
+        self.copying = self.selection.is_some();
+        self.copy_when_known(ctx);
+    }
+
+    fn copy_when_known(&mut self, ctx: &egui::Context) {
+        let Some(selection) = self.selection.filter(|_| self.copying) else {
+            self.copying = false;
+            return;
+        };
+        let mut copied = String::new();
+        for page in selection.pages() {
+            if let Some(text) = self.texts.get(page) {
+                copied.push_str(selection.part(page, &text.text));
+            } else if let Some(text) = self.worker.indexed(page) {
+                copied.push_str(selection.part(page, text.text()));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+        }
+        self.copying = false;
+        let copied = copied.trim_end_matches('\n');
+        if !copied.is_empty() {
+            ctx.copy_text(copied.to_owned());
+        }
+    }
+
+    /// The thumbnail of a page in the side panel, at most `side` pixels
+    /// large. Rendered if it is missing.
+    pub fn thumbnail(&mut self, page: usize, side: f32) -> Option<egui::TextureId> {
+        let size = self.view.as_ref()?.size(page);
+        if self.failed.contains(&page) {
+            return None;
+        }
+        let job = tiles::thumbnail(page, size, side);
+        self.thumbnails.push(job);
+        self.cache.texture(&job)
+    }
+
+    /// Gives back memory and stops rendering while another tab is shown.
+    /// Reading the text goes on.
+    pub fn suspend(&mut self) {
+        let Some(view) = &self.view else { return };
+        // Something to show at once when the reader comes back: a preview of
+        // each page on screen, or its tiles if there is no preview yet.
+        let visible = view.visible();
+        let previews: HashMap<usize, RenderJob> = visible
+            .clone()
+            .map(|page| tiles::preview(page, view.size(page)))
+            .filter(|job| self.cache.texture(job).is_some())
+            .map(|job| (job.page, job))
+            .collect();
+        self.cache.retain(|job| match previews.get(&job.page) {
+            Some(preview) => job == preview,
+            None => visible.contains(&job.page),
+        });
+        self.quality = Quality::Blurry;
+        self.glide = 0.0;
+        self.drag = None;
+        self.pending = None;
+        self.old_scale = None;
+        self.thumbnails.clear();
+        self.wanted.clear();
+        self.worker.want(Vec::new());
+        self.worker.set_background(true);
+        self.suspended = true;
     }
 
     /// Zooms around the middle of the window.
@@ -283,6 +600,9 @@ impl Document {
 
     /// Applies wheel, trackpad, scrollbar and (if `keys`) keyboard input.
     pub fn interact(&mut self, ui: &mut egui::Ui, area: Rect, keys: bool) {
+        if keys {
+            self.point(ui, area);
+        }
         let Some(view) = &mut self.view else { return };
         let (hover, scroll, zoom, dt) = ui.input(|i| {
             (
@@ -370,18 +690,16 @@ impl Document {
     pub fn update(&mut self, ctx: &egui::Context, area: Rect) {
         let Some(view) = &mut self.view else { return };
         view.resize(area.size());
+        if std::mem::take(&mut self.suspended) {
+            self.worker.set_background(false);
+        }
         self.reveal_match();
         let Some(view) = &self.view else { return };
-        if self.search.open {
-            let visible = view.visible();
-            let near = visible.start.saturating_sub(MARKED_PAGES)
-                ..(visible.end + MARKED_PAGES).min(view.page_count());
-            self.search.want_texts(&self.worker, near);
-        }
         let y = view.y();
         if y != self.last_y {
             self.direction = (y - self.last_y).signum();
             self.last_y = y;
+            self.moved = Instant::now();
         }
 
         let ppp = f64::from(ctx.pixels_per_point());
@@ -403,7 +721,9 @@ impl Document {
                 ctx.request_repaint_after(ZOOM_DEBOUNCE);
             }
         }
+        self.want_details(ctx);
         self.plan();
+        self.thumbnails.clear();
     }
 
     /// Lists everything wanted, most urgent first, and measures `quality`.
@@ -478,7 +798,14 @@ impl Document {
         if steady {
             by_distance(&mut sharp);
             jobs.extend(sharp.iter().map(|(_, job)| *job));
-
+        }
+        for job in &self.thumbnails {
+            used += tiles::bytes(job);
+            if !cache.touch(job) {
+                jobs.push(*job);
+            }
+        }
+        if steady {
             // One window ahead, half a window behind.
             let (above, below) = if self.direction > 0.0 {
                 (height / 2.0, height)
@@ -586,11 +913,19 @@ impl Document {
 }
 
 impl Document {
-    /// Marks the matches on a page whose corner is at `corner`.
+    /// Marks the selection and the matches on a page whose corner is at
+    /// `corner`.
     fn paint_marks(&self, painter: &egui::Painter, page: usize, corner: egui::Pos2) {
         let Some(view) = &self.view else { return };
         let zoom = view.zoom() as f32;
-        for (quad, chosen) in self.search.marks(page) {
+        let selected = self.selection.and_then(|s| s.on_page(page));
+        if let (Some(range), Some(text)) = (selected, self.texts.get(page)) {
+            for quad in text.quads(range) {
+                let points = quad.0.map(|(x, y)| corner + vec2(x, y) * zoom).to_vec();
+                painter.add(Shape::convex_polygon(points, SELECTED, Stroke::NONE));
+            }
+        }
+        for (quad, chosen) in self.search.marks(page, &self.texts) {
             let points = quad.0.map(|(x, y)| corner + vec2(x, y) * zoom).to_vec();
             // Light enough that black text keeps its contrast.
             let (fill, stroke) = if chosen {

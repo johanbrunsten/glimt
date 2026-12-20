@@ -3,8 +3,8 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, PageSize, PageText, PdfDocument, PdfEngine, PixelRect, PreparedPage, Quad,
-    RgbaImage, Source,
+    EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
+    PreparedPage, Quad, RgbaImage, Source,
 };
 use crate::mupdf_raw as raw;
 use mupdf::{Device, DisplayList, Matrix, TextPageFlags};
@@ -147,6 +147,17 @@ impl PdfDocument for MuPdfDocument {
     fn page_size(&self, index: usize) -> Result<PageSize, EngineError> {
         let page = self.load_page(index)?;
         Ok(size_of(&page.bounds().map_err(render_error)?))
+    }
+
+    fn outline(&self) -> Result<Vec<OutlineItem>, EngineError> {
+        raw::outline(&self.doc, self.page_count()?)
+    }
+
+    fn links(&self, index: usize) -> Result<Vec<Link>, EngineError> {
+        let page = self.load_page(index)?;
+        let bounds = page.bounds().map_err(render_error)?;
+        let origin = (bounds.x0, bounds.y0);
+        raw::links(&self.doc, &page, origin, self.page_count()?)
     }
 
     fn prepare_page(&self, index: usize, cancel: &CancelToken) -> Result<MuPdfPage, EngineError> {

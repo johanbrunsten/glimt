@@ -29,9 +29,33 @@ pub const ZOOM_ACTUAL: &str = "Verklig storlek";
 pub const FIT_WIDTH: &str = "Anpassa bredd";
 pub const FIT_PAGE: &str = "Anpassa sida";
 
+pub const CLOSE_TAB: &str = "Stäng fliken";
+pub const PANEL: &str = "Sidopanel";
+pub const PANEL_CLOSE: &str = "Stäng sidopanelen";
+pub const PANEL_PAGES: &str = "Sidor";
+pub const PANEL_OUTLINE: &str = "Innehåll";
+pub const OUTLINE_LOADING: &str = "Läser in…";
+pub const OUTLINE_EMPTY: &str = "Dokumentet har ingen innehållsförteckning.";
+pub const UNTITLED: &str = "Utan rubrik";
+pub const FOLD: &str = "Fäll ihop";
+pub const UNFOLD: &str = "Fäll ut";
+
+pub const LINK_TITLE: &str = "Öppna länken utanför Glimt?";
+pub const LINK_TEXT: &str = "Dokumentet vill öppna den här adressen:";
+pub const LINK_OPEN: &str = "Öppna";
+pub const LINK_BLOCKED_TITLE: &str = "Länken är blockerad";
+pub const LINK_BLOCKED: &str =
+    "Glimt öppnar bara webbadresser och e-postadresser. Länken leder till:";
+pub const LINK_FAILED_TITLE: &str = "Länken kunde inte öppnas";
+pub const LINK_FAILED: &str = "Systemet hittade inget program för adressen:";
+
+/// Tells tabs with the same file name apart.
+pub fn name_in_folder(name: &str, folder: &str) -> String {
+    format!("{name} – {folder}")
+}
+
 pub const SEARCH: &str = "Sök";
 pub const SEARCH_HINT: &str = "Sök i dokumentet";
-pub const SEARCH_CLOSE: &str = "Stäng sökningen";
 pub const WHOLE_WORDS: &str = "Hela ord";
 pub const NEXT_HIT: &str = "Nästa träff";
 pub const PREVIOUS_HIT: &str = "Föregående träff";

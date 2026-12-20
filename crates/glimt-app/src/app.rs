@@ -3,8 +3,11 @@
 
 use crate::dialog::FileDialog;
 use crate::document::Document;
-use crate::measure::{self, OpenSeries, ScrollTest};
-use crate::search::{Action, PANEL_WIDTH};
+use crate::external::{self, Address};
+use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
+use crate::panel::{self, Panel};
+use crate::search::Action;
+use crate::tabs::{self, TabAction, Tabs};
 use crate::view::{Fit, ACTUAL_SIZE};
 use crate::{fonts, strings};
 use eframe::egui::{
@@ -12,6 +15,7 @@ use eframe::egui::{
     Stroke, StrokeKind, ViewportCommand,
 };
 use glimt_core::EngineError;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -50,6 +54,20 @@ const PREVIOUS_HIT: KeyboardShortcut = KeyboardShortcut::new(
     NEXT_HIT.modifiers.plus(Modifiers::SHIFT),
     NEXT_HIT.logical_key,
 );
+const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+const PANEL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
+/// Ctrl also on macOS, where Cmd+Tab belongs to the system. The second pair
+/// is macOS's own.
+const NEXT_TAB: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::CTRL, Key::Tab),
+    KeyboardShortcut::new(MAC_CMD_SHIFT, Key::CloseBracket),
+];
+const PREVIOUS_TAB: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Tab),
+    KeyboardShortcut::new(MAC_CMD_SHIFT, Key::OpenBracket),
+];
+const MAC_CMD_SHIFT: Modifiers = Modifiers::MAC_CMD.plus(Modifiers::SHIFT);
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
 const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
 /// Frames to wait in `--measure-open` so that startup work is not measured.
@@ -69,6 +87,10 @@ pub struct LaunchOptions {
     pub measure_open: Option<u32>,
     /// Scroll, zoom and jump in the file, report and close.
     pub measure_scroll: bool,
+    /// Go round the tabs, report and close.
+    pub measure_tabs: bool,
+    /// Show this panel from the start (smoke tests).
+    pub smoke_panel: Option<String>,
     pub files: Vec<PathBuf>,
 }
 
@@ -78,19 +100,37 @@ struct OpenError {
     message: &'static str,
 }
 
+/// A link out of the document that the reader clicked.
+enum Leaving {
+    Ask(Address),
+    /// Of a kind that is never opened.
+    Blocked(String),
+    Failed(Address),
+}
+
 pub struct GlimtApp {
     opts: LaunchOptions,
     frames: u64,
     dialog: FileDialog,
-    /// The document on screen.
-    current: Option<Document>,
-    /// The document being opened. `current` stays visible until it is ready.
+    tabs: Tabs,
+    /// The document being opened. The current one stays visible until it is
+    /// ready.
     opening: Option<Document>,
+    /// Files to open after that, one at a time.
+    queue: VecDeque<PathBuf>,
+    /// The side panel, if it is shown.
+    panel: Option<Panel>,
+    /// What the panel showed before the search.
+    before_search: Option<Panel>,
+    /// The page last followed in the thumbnails, and of which document.
+    followed: Option<(u64, usize)>,
+    leaving: Option<Leaving>,
     error: Option<OpenError>,
-    /// The frame that first painted `current`, until its time is logged.
+    /// The frame that first painted a new document, until its time is logged.
     painted_in_frame: Option<u64>,
     series: Option<OpenSeries>,
     scroll_test: Option<ScrollTest>,
+    tab_test: Option<TabTest>,
     /// The page number being typed.
     page_input: Option<String>,
     focus_page_input: bool,
@@ -125,12 +165,18 @@ impl GlimtApp {
         let mut app = Self {
             frames: 0,
             dialog: FileDialog::default(),
-            current: None,
+            tabs: Tabs::default(),
             opening: None,
+            queue: VecDeque::new(),
+            panel: None,
+            before_search: None,
+            followed: None,
+            leaving: None,
             error: None,
             painted_in_frame: None,
             series: None,
             scroll_test: opts.measure_scroll.then(ScrollTest::default),
+            tab_test: opts.measure_tabs.then(TabTest::default),
             page_input: None,
             focus_page_input: false,
             received: Vec::new(),
@@ -144,15 +190,85 @@ impl GlimtApp {
         app
     }
 
-    /// Opens the first of `files`. The rest wait for tabs (M4).
+    /// Opens `files` in tabs, in order.
     fn receive(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
-        if let Some(first) = files.first() {
-            self.open(first.clone(), ctx);
-        }
-        for skipped in files.iter().skip(1) {
-            eprintln!("glimt: not opened (no tabs yet): {}", skipped.display());
+        for file in &files {
+            // Only makes it absolute, without touching the file.
+            let path = std::path::absolute(file).unwrap_or_else(|_| file.clone());
+            self.queue.push_back(path);
         }
         self.received.extend(files);
+        self.open_next(ctx);
+    }
+
+    /// Starts opening the next file, unless something is in the way.
+    fn open_next(&mut self, ctx: &egui::Context) {
+        while self.opening.is_none() && self.error.is_none() {
+            let Some(path) = self.queue.pop_front() else {
+                return;
+            };
+            match self.tabs.position(&path) {
+                Some(number) => self.tab_action(TabAction::Select(number), ctx),
+                None => self.open(path, ctx),
+            }
+        }
+    }
+
+    fn tab_action(&mut self, action: TabAction, ctx: &egui::Context) {
+        match action {
+            TabAction::Select(number) => self.tabs.select(number),
+            TabAction::Close(number) => self.tabs.close(number),
+            TabAction::Move(from, to) => return self.tabs.shift(from, to),
+        }
+        self.tab_changed(ctx);
+    }
+
+    /// Adapts the window to the tab that is now shown.
+    fn tab_changed(&mut self, ctx: &egui::Context) {
+        let title = match self.tabs.current() {
+            Some(doc) => strings::window_title(&doc.name),
+            None => strings::APP_NAME.into(),
+        };
+        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        self.page_input = None;
+        self.painted_in_frame = None;
+        if let Some(doc) = self.tabs.current_mut() {
+            // The search panel is shared, the searches are not.
+            if self.panel == Some(Panel::Search) && !doc.search.open {
+                doc.open_search();
+                doc.search.focus = false;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Shows a panel, or none. The search ends when its panel is closed, but
+    /// not when another one is chosen.
+    fn set_panel(&mut self, panel: Option<Panel>) {
+        if panel == Some(Panel::Search) {
+            if self.panel != panel {
+                self.before_search = self.panel;
+            }
+        } else if panel.is_none() && self.panel == Some(Panel::Search) {
+            for doc in self.tabs.iter_mut().filter(|d| d.search.open) {
+                doc.search_action(Action::Close);
+            }
+        }
+        self.panel = panel;
+        self.followed = None;
+        if let (Some(Panel::Search), Some(doc)) = (panel, self.tabs.current_mut()) {
+            doc.open_search();
+        }
+    }
+
+    /// Ends the search. Its panel gives way to the one before.
+    fn close_search(&mut self) {
+        if self.panel == Some(Panel::Search) {
+            self.set_panel(None);
+            self.panel = self.before_search.take();
+        } else if let Some(doc) = self.tabs.current_mut() {
+            doc.search_action(Action::Close);
+        }
     }
 
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -187,10 +303,11 @@ impl GlimtApp {
     }
 
     fn poll_documents(&mut self, ctx: &egui::Context) {
-        if let Some(doc) = &mut self.current {
+        for doc in self.tabs.iter_mut() {
             // A terminal failure only happens while opening.
             let _ = doc.poll(ctx);
         }
+        self.open_next(ctx);
         let Some(mut doc) = self.opening.take() else {
             return;
         };
@@ -226,13 +343,13 @@ impl GlimtApp {
 
         if self.painted_in_frame.is_some_and(|n| n < self.frames) {
             self.painted_in_frame = None;
-            if let Some(doc) = &self.current {
+            if let Some(doc) = self.tabs.current() {
                 let shown = doc.requested.elapsed();
                 measure::log_first_page(shown, &doc.timing, doc.page_count());
                 if let Some(series) = &mut self.series {
                     if series.record(shown) {
                         let path = series.path.clone();
-                        self.current = None;
+                        self.tabs.clear();
                         self.open(path, ctx);
                     } else {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -268,13 +385,55 @@ impl GlimtApp {
 
     /// Shortcuts that work on the open document.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let Some(doc) = &mut self.current else { return };
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        // With Shift first: the others accept it too.
+        if PREVIOUS_TAB.iter().any(pressed) {
+            self.tabs.step(false);
+            self.tab_changed(ctx);
+        } else if NEXT_TAB.iter().any(pressed) {
+            self.tabs.step(true);
+            self.tab_changed(ctx);
+        }
+        if pressed(&CLOSE_TAB) {
+            if self.tabs.len() == 0 {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                self.tab_action(TabAction::Close(self.tabs.active()), ctx);
+            }
+        }
+        if self.tabs.len() > 0 {
+            if pressed(&PANEL) {
+                let panel = match self.panel {
+                    Some(_) => None,
+                    None => Some(Panel::Pages),
+                };
+                self.set_panel(panel);
+            }
+            if pressed(&SEARCH) {
+                self.set_panel(Some(Panel::Search));
+            }
+        }
+        let searching = self.tabs.current().is_some_and(|d| d.search.open);
+        if searching && pressed(&CLOSE) {
+            self.close_search();
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
+        if !typing {
+            if pressed(&SELECT_ALL) {
+                doc.select_all();
+            }
+            if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+                doc.copy(ctx);
+            }
+            if doc.selection.is_some() && pressed(&CLOSE) {
+                doc.selection = None;
+            }
+        }
         if pressed(&GO_TO_PAGE) {
             self.focus_page_input = true;
-        }
-        if pressed(&SEARCH) {
-            doc.open_search();
         }
         if doc.search.open {
             // The one with Shift first: the other accepts it too.
@@ -282,8 +441,6 @@ impl GlimtApp {
                 doc.search_action(Action::Previous);
             } else if pressed(&NEXT_HIT) {
                 doc.search_action(Action::Next);
-            } else if pressed(&CLOSE) {
-                doc.search_action(Action::Close);
             }
         }
         if ZOOM_IN.iter().any(pressed) {
@@ -303,6 +460,22 @@ impl GlimtApp {
         }
     }
 
+    fn tab_row(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.len() == 0 {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let fill = ui.visuals().extreme_bg_color;
+        let action = egui::Panel::top("tabs")
+            .exact_size(tabs::HEIGHT)
+            .frame(egui::Frame::new().fill(fill))
+            .show(ui, |ui| self.tabs.show(ui))
+            .inner;
+        if let Some(action) = action {
+            self.tab_action(action, &ctx);
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("toolbar").exact_size(40.0).show(ui, |ui| {
@@ -313,15 +486,24 @@ impl GlimtApp {
                 if button.clicked() {
                     self.dialog.open(frame, &ctx);
                 }
-                if let Some(doc) = &mut self.current {
+                if self.tabs.len() > 0 {
+                    let side = self.panel.filter(|p| *p != Panel::Search);
                     let button = ui
-                        .selectable_label(doc.search.open, strings::SEARCH)
+                        .selectable_label(side.is_some(), strings::PANEL)
+                        .on_hover_text(ctx.format_shortcut(&PANEL));
+                    if button.clicked() {
+                        let panel = side.is_none().then_some(Panel::Pages);
+                        self.set_panel(panel);
+                    }
+                    let searching = self.panel == Some(Panel::Search);
+                    let button = ui
+                        .selectable_label(searching, strings::SEARCH)
                         .on_hover_text(ctx.format_shortcut(&SEARCH));
                     if button.clicked() {
-                        if doc.search.open {
-                            doc.search_action(Action::Close);
+                        if searching {
+                            self.close_search();
                         } else {
-                            doc.open_search();
+                            self.set_panel(Some(Panel::Search));
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -332,17 +514,31 @@ impl GlimtApp {
         });
     }
 
-    fn search_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(doc) = self.current.as_mut().filter(|d| d.search.open) else {
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let (Some(shown), Some(doc)) = (self.panel, self.tabs.current_mut()) else {
             return;
         };
-        let pages = doc.page_count();
-        let action = egui::Panel::left("search")
-            .exact_size(PANEL_WIDTH)
-            .show(ui, |ui| doc.search.panel(ui, pages))
+        let at = doc.view.as_ref().map(|v| (doc.id, v.current_page()));
+        let follow = std::mem::replace(&mut self.followed, at) != at;
+        let choice = egui::Panel::left("side")
+            .exact_size(panel::WIDTH)
+            .show(ui, |ui| {
+                let choice = panel::header(ui, shown);
+                match shown {
+                    Panel::Pages => panel::pages(ui, doc, follow),
+                    Panel::Outline => panel::outline(ui, doc),
+                    Panel::Search => {
+                        let pages = doc.page_count();
+                        if let Some(action) = doc.search.panel(ui, pages) {
+                            doc.search_action(action);
+                        }
+                    }
+                }
+                choice
+            })
             .inner;
-        if let Some(action) = action {
-            doc.search_action(action);
+        if let Some(panel) = choice {
+            self.set_panel(panel);
         }
     }
 
@@ -350,7 +546,9 @@ impl GlimtApp {
     /// that is left.
     fn document_controls(&mut self, ui: &mut egui::Ui) {
         self.page_field(ui);
-        let Some(doc) = &mut self.current else { return };
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
         let Some(view) = &doc.view else { return };
         let (fit, zoom) = (view.fit(), view.zoom() / ACTUAL_SIZE);
         let hint = |ui: &egui::Ui, text: &str, shortcut: &KeyboardShortcut| {
@@ -391,16 +589,13 @@ impl GlimtApp {
         if actual.clicked() {
             doc.zoom_to_actual_size();
         }
-        ui.add_space(8.0);
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add_space(8.0);
-            ui.add(egui::Label::new(medium(&doc.name, 14.0)).truncate());
-        });
     }
 
     /// The current page number, which can be edited to go to a page.
     fn page_field(&mut self, ui: &mut egui::Ui) {
-        let Some(doc) = &mut self.current else { return };
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
         let Some(view) = &doc.view else { return };
         let (current, count) = (view.current_page() + 1, view.page_count());
         ui.label(RichText::new(strings::of_pages(count)).weak());
@@ -450,13 +645,20 @@ impl GlimtApp {
         if let Some(mut doc) = self.opening.take() {
             doc.update(&ctx, area);
             if doc.is_ready(&ctx) {
-                ctx.send_viewport_cmd(ViewportCommand::Title(strings::window_title(&doc.name)));
-                if let Some(text) = self.opts.smoke_search.take() {
-                    doc.search.input = text;
-                    doc.open_search();
+                let search = self.opts.smoke_search.take();
+                if let Some(text) = &search {
+                    doc.search.input.clone_from(text);
                 }
-                self.current = Some(doc);
-                self.page_input = None;
+                self.tabs.add(doc);
+                self.tab_changed(&ctx);
+                if search.is_some() {
+                    self.set_panel(Some(Panel::Search));
+                }
+                match self.opts.smoke_panel.take().as_deref() {
+                    Some("outline") => self.set_panel(Some(Panel::Outline)),
+                    Some(_) => self.set_panel(Some(Panel::Pages)),
+                    None => {}
+                }
                 self.painted_in_frame = Some(self.frames);
                 ctx.request_repaint();
             } else {
@@ -464,7 +666,14 @@ impl GlimtApp {
             }
         }
 
-        if let Some(doc) = &mut self.current {
+        if let Some(test) = &mut self.tab_test {
+            if self.queue.is_empty() && self.opening.is_none() && test.step(&mut self.tabs) {
+                self.tab_test = None;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+        if let Some(doc) = self.tabs.current_mut() {
             if let Some(test) = &mut self.scroll_test {
                 if self.frames > MEASURE_WARMUP_FRAMES && test.step(doc, frame.info().cpu_usage) {
                     self.scroll_test = None;
@@ -476,6 +685,12 @@ impl GlimtApp {
             }
             doc.update(&ctx, area);
             doc.paint(ui, area);
+            if let Some(uri) = doc.leave.take() {
+                self.leaving = Some(match Address::new(&uri) {
+                    Some(address) => Leaving::Ask(address),
+                    None => Leaving::Blocked(uri),
+                });
+            }
         } else if let Some(doc) = &self.opening {
             match OPENING_NOTICE_DELAY.checked_sub(doc.requested.elapsed()) {
                 Some(wait) => ctx.request_repaint_after(wait),
@@ -549,6 +764,56 @@ impl GlimtApp {
         }
     }
 
+    /// Asks before a link leaves the document.
+    fn link_modal(&mut self, ctx: &egui::Context) {
+        let Some(leaving) = &self.leaving else { return };
+        let (title, text, address) = match leaving {
+            Leaving::Ask(a) => (strings::LINK_TITLE, strings::LINK_TEXT, a.as_str()),
+            Leaving::Blocked(uri) => (
+                strings::LINK_BLOCKED_TITLE,
+                strings::LINK_BLOCKED,
+                uri.as_str(),
+            ),
+            Leaving::Failed(a) => (strings::LINK_FAILED_TITLE, strings::LINK_FAILED, a.as_str()),
+        };
+        let (mut open, mut close) = (false, false);
+        let modal = modal(ctx, "link").show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(medium(title, 16.0));
+            ui.add_space(6.0);
+            ui.label(text);
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(medium(address, 13.0)).wrap_mode(
+                        // Addresses have no spaces to wrap at.
+                        egui::TextWrapMode::Wrap,
+                    ));
+                });
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if matches!(leaving, Leaving::Ask(_)) {
+                    open = ui.button(strings::LINK_OPEN).clicked();
+                    close = ui.button(strings::CANCEL).clicked();
+                } else {
+                    close = ui.button(strings::OK).clicked();
+                }
+            });
+        });
+        close |= modal.should_close();
+        if open {
+            if let Some(Leaving::Ask(address)) = self.leaving.take() {
+                if let Err(e) = external::open(&address) {
+                    eprintln!("glimt: could not open a link: {e}");
+                    self.leaving = Some(Leaving::Failed(address));
+                }
+            }
+        } else if close {
+            self.leaving = None;
+        }
+    }
+
     fn error_modal(&mut self, ctx: &egui::Context) {
         let Some(error) = &self.error else { return };
         let mut close = false;
@@ -576,8 +841,9 @@ impl eframe::App for GlimtApp {
         self.collect_files(&ctx);
         self.poll_documents(&ctx);
 
-        let modal_open =
-            self.error.is_some() || self.opening.as_ref().is_some_and(|d| d.password.is_some());
+        let modal_open = self.error.is_some()
+            || self.leaving.is_some()
+            || self.opening.as_ref().is_some_and(|d| d.password.is_some());
         if !modal_open {
             if ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
                 self.dialog.open(frame, &ctx);
@@ -585,13 +851,15 @@ impl eframe::App for GlimtApp {
             self.shortcuts(&ctx);
         }
 
+        self.tab_row(ui);
         self.toolbar(ui, frame);
-        self.search_panel(ui);
+        self.side_panel(ui);
         // No margin: pages go to the edge and bring their own.
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ctx.global_style().visuals.panel_fill))
             .show(ui, |ui| self.content(ui, frame, modal_open));
         self.password_modal(&ctx);
+        self.link_modal(&ctx);
         self.error_modal(&ctx);
     }
 }
@@ -658,6 +926,8 @@ mod tests {
                 smoke_search: None,
                 measure_open: None,
                 measure_scroll: false,
+                measure_tabs: false,
+                smoke_panel: None,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -718,7 +988,7 @@ mod tests {
         }
 
         fn doc(&self) -> &Document {
-            self.app.current.as_ref().expect("no document")
+            self.app.tabs.current().expect("no document")
         }
 
         fn view(&self) -> &View {
@@ -727,8 +997,8 @@ mod tests {
 
         fn until_sharp(&mut self) {
             self.until("sharp", |a| {
-                a.current
-                    .as_ref()
+                a.tabs
+                    .current()
                     .is_some_and(|d| d.quality == Quality::Sharp)
             });
         }
@@ -786,7 +1056,7 @@ mod tests {
     #[test]
     fn argument_file_is_shown_and_rerendered_after_resize() {
         let mut h = Harness::new(vec![plain()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         assert_eq!(h.doc().quality, Quality::Sharp);
         let before = h.view().zoom();
         h.size = egui::vec2(1600.0, 1200.0);
@@ -800,13 +1070,13 @@ mod tests {
     fn keyboard_scrolls_and_zooms() {
         let file = Pages::new("keys", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         assert_eq!(h.view().page_count(), 50);
         assert_eq!(h.view().fit(), Fit::Width);
 
         h.key(Key::PageDown);
         h.until("scrolled", |a| {
-            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            let view = a.tabs.current().and_then(|d| d.view.as_ref());
             view.is_some_and(|v| v.y() > 400.0)
         });
         h.key(Key::End);
@@ -829,7 +1099,7 @@ mod tests {
     fn go_to_page_with_the_keyboard() {
         let file = Pages::new("goto", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         h.shortcut(GO_TO_PAGE.modifiers, GO_TO_PAGE.logical_key);
         h.step(|_| {});
         h.type_text("37");
@@ -850,15 +1120,15 @@ mod tests {
     }
 
     fn searched(app: &GlimtApp) -> bool {
-        app.current
-            .as_ref()
+        app.tabs
+            .current()
             .is_some_and(|d| !d.search.is_running() && d.search.reveal.is_none())
     }
 
     #[test]
     fn search_with_the_keyboard() {
         let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         h.shortcut(Modifiers::COMMAND, Key::F);
         h.step(|_| {});
         for part in ["av", "lopps", "vatten"] {
@@ -868,9 +1138,7 @@ mod tests {
         assert_eq!(h.doc().search.position(), (1, 6));
         // One match is divided over two lines.
         h.until("marks", |a| {
-            a.current
-                .as_ref()
-                .is_some_and(|d| d.search.marks(0).len() == 3)
+            a.tabs.current().is_some_and(|d| d.marks(0).len() == 3)
         });
         assert_eq!(h.view().current_page(), 0);
 
@@ -880,7 +1148,7 @@ mod tests {
             assert_eq!(h.doc().search.position().0, number);
         }
         h.until("second page", |a| {
-            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            let view = a.tabs.current().and_then(|d| d.view.as_ref());
             view.is_some_and(|v| v.current_page() == 1)
         });
         h.shortcut(Modifiers::SHIFT, Key::Enter);
@@ -893,12 +1161,9 @@ mod tests {
         // Typing more searches anew, at once.
         h.type_text("xyz");
         h.until("no hits", |a| {
-            searched(a)
-                && a.current
-                    .as_ref()
-                    .is_some_and(|d| d.search.position().1 == 0)
+            searched(a) && a.tabs.current().is_some_and(|d| d.search.position().1 == 0)
         });
-        assert!(h.doc().search.marks(0).is_empty());
+        assert!(h.doc().marks(0).is_empty());
         h.key(Key::Escape);
         assert!(!h.doc().search.open);
         h.step(|_| {});
@@ -910,10 +1175,7 @@ mod tests {
         assert_eq!(h.doc().search.input, "avloppsvattenxyz");
         h.type_text("pump");
         h.until("hits", |a| {
-            searched(a)
-                && a.current
-                    .as_ref()
-                    .is_some_and(|d| d.search.position().1 == 3)
+            searched(a) && a.tabs.current().is_some_and(|d| d.search.position().1 == 3)
         });
         assert_eq!(h.doc().search.input, "pump");
     }
@@ -922,7 +1184,7 @@ mod tests {
     fn wheel_scrolls_and_pinch_zooms_at_the_pointer() {
         let file = Pages::new("wheel", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         let pointer = egui::pos2(300.0, 400.0);
         h.step(|i| i.events.push(egui::Event::PointerMoved(pointer)));
         for _ in 0..5 {
@@ -937,7 +1199,7 @@ mod tests {
             });
         }
         h.until("scrolled", |a| {
-            let view = a.current.as_ref().and_then(|d| d.view.as_ref());
+            let view = a.tabs.current().and_then(|d| d.view.as_ref());
             view.is_some_and(|v| v.y() > 300.0)
         });
         let before = h.view().zoom();
@@ -963,33 +1225,305 @@ mod tests {
         h.step(|_| {});
         h.type_text("glimt");
         h.key(Key::Enter);
-        h.until("page", |a| a.current.is_some());
-        assert_eq!(h.app.current.as_ref().unwrap().name, "encrypted.pdf");
+        h.until("page", |a| a.tabs.current().is_some());
+        assert_eq!(h.app.tabs.current().unwrap().name, "encrypted.pdf");
     }
 
     #[test]
     fn cancelled_password_keeps_the_open_document() {
         let mut h = Harness::new(vec![plain()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         h.drop_file(encrypted());
         h.until("prompt", has_prompt);
         h.key(Key::Escape);
         assert!(h.app.opening.is_none());
-        assert_eq!(h.app.current.as_ref().unwrap().name, "selftest.pdf");
+        assert_eq!(h.app.tabs.current().unwrap().name, "selftest.pdf");
     }
 
     #[test]
     fn failed_open_keeps_the_open_document() {
         let mut h = Harness::new(vec![plain()]);
-        h.until("page", |a| a.current.is_some());
+        h.until("page", |a| a.tabs.current().is_some());
         h.drop_file(core_file("Cargo.toml"));
         h.until("error", |a| a.error.is_some());
         assert_eq!(
             h.app.error.as_ref().unwrap().message,
             strings::open_error(&EngineError::NotPdf)
         );
-        assert!(h.app.current.is_some());
+        assert!(h.app.tabs.current().is_some());
         h.key(Key::Enter);
         assert!(h.app.error.is_none());
+    }
+
+    fn names(app: &mut GlimtApp) -> Vec<String> {
+        app.tabs.iter_mut().map(|d| d.name.clone()).collect()
+    }
+
+    fn until_tabs(h: &mut Harness, count: usize) {
+        h.until("tabs", |a| a.tabs.len() == count && a.opening.is_none());
+    }
+
+    fn button(at: egui::Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
+    }
+
+    impl Harness {
+        fn press(&mut self, at: egui::Pos2) {
+            self.step(|i| i.events.push(egui::Event::PointerMoved(at)));
+            self.step(|i| i.events.push(button(at, true, Modifiers::NONE)));
+        }
+
+        fn move_to(&mut self, at: egui::Pos2) {
+            self.step(|i| i.events.push(egui::Event::PointerMoved(at)));
+        }
+
+        fn release(&mut self, at: egui::Pos2) {
+            self.step(|i| i.events.push(button(at, false, Modifiers::NONE)));
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            self.press(at);
+            self.release(at);
+        }
+
+        /// Where a place on a page is in the window, with the rows of tabs
+        /// and tools above the pages.
+        fn on_screen(&self, page: usize, (x, y): (f32, f32)) -> egui::Pos2 {
+            let placed = self.view().place(page);
+            let zoom = self.view().zoom();
+            let top = f64::from(self.size.y - self.view().viewport().y);
+            let left = f64::from(self.size.x - self.view().viewport().x);
+            egui::pos2(
+                (left + placed.x + f64::from(x) * zoom) as f32,
+                (top + placed.y + f64::from(y) * zoom) as f32,
+            )
+        }
+
+        /// Presses Ctrl/Cmd+C and returns what is put on the clipboard.
+        fn copied(&mut self) -> Option<String> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut events = vec![egui::Event::Copy];
+            while Instant::now() < deadline {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                    max_texture_side: Some(8192),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                };
+                let (app, frame) = (&mut self.app, &mut self.frame);
+                let mut output = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+                output.textures_delta.clear();
+                for command in output.platform_output.commands {
+                    if let egui::OutputCommand::CopyText(text) = command {
+                        return Some(text);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            None
+        }
+    }
+
+    #[test]
+    fn tabs_open_switch_move_and_close() {
+        let files: Vec<_> = ["a", "b", "c"].map(|n| Pages::new(n, 30)).into();
+        let paths: Vec<_> = files.iter().map(|f| f.0.clone()).collect();
+        let mut h = Harness::new(paths.clone());
+        until_tabs(&mut h, 3);
+        let all = names(&mut h.app);
+        assert!(all[0].ends_with("-a.pdf") && all[2].ends_with("-c.pdf"));
+        assert_eq!(h.app.tabs.active(), 2);
+
+        // Each tab keeps its place, and gives back its textures.
+        h.app.tabs.current_mut().unwrap().go_to_page(20);
+        h.step(|_| {});
+        h.until_sharp();
+        let full = h.doc().texture_bytes();
+        h.shortcut(Modifiers::CTRL, Key::Tab);
+        assert_eq!(h.app.tabs.active(), 0);
+        let hidden = h.app.tabs.iter_mut().nth(2).unwrap().texture_bytes();
+        assert!(hidden > 0 && hidden < full, "{hidden} of {full}");
+        h.until_sharp();
+        h.shortcut(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
+        assert_eq!((h.app.tabs.active(), h.view().current_page()), (2, 20));
+        h.until_sharp();
+
+        // Opening an open file shows its tab.
+        h.drop_file(paths[1].clone());
+        h.until("second", |a| a.tabs.active() == 1);
+        assert_eq!(h.app.tabs.len(), 3);
+
+        // Drag the second tab to the first place; it stays active.
+        let tab = |n: f32| egui::pos2(220.0 * n + 60.0, 15.0);
+        h.press(tab(1.0));
+        h.move_to(tab(0.5));
+        h.move_to(tab(0.0));
+        h.release(tab(0.0));
+        let moved = names(&mut h.app);
+        assert_eq!(moved, [&all[1], &all[0], &all[2]].map(Clone::clone));
+        assert_eq!(h.app.tabs.active(), 0);
+
+        // A click on another tab, and on its cross.
+        h.click(tab(1.0));
+        assert_eq!(h.app.tabs.active(), 1);
+        h.step(|_| {});
+        h.click(egui::pos2(440.0 - 15.0, 17.0));
+        assert_eq!(names(&mut h.app), [&all[1], &all[2]].map(Clone::clone));
+        assert_eq!(h.app.tabs.active(), 1);
+        h.shortcut(Modifiers::COMMAND, Key::W);
+        h.shortcut(Modifiers::COMMAND, Key::W);
+        assert!(h.app.tabs.current().is_none());
+        h.step(|_| {});
+    }
+
+    #[test]
+    fn a_bad_file_does_not_stop_the_rest() {
+        let files = vec![plain(), core_file("Cargo.toml"), encrypted()];
+        let mut h = Harness::new(files);
+        h.until("error", |a| a.error.is_some());
+        assert_eq!(h.app.tabs.len(), 1);
+        h.key(Key::Enter);
+        h.until("prompt", has_prompt);
+        h.key(Key::Escape);
+        until_tabs(&mut h, 1);
+        assert!(h.app.queue.is_empty());
+    }
+
+    fn text_known(app: &GlimtApp) -> bool {
+        app.tabs.current().is_some_and(|d| d.knows_text(0))
+    }
+
+    #[test]
+    fn select_and_copy_with_the_pointer() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        until_tabs(&mut h, 1);
+        h.until("text", text_known);
+        let (first, whole) = h.doc().first_line(0).unwrap();
+        assert!(whole.starts_with("Avloppsvatten leds"), "{whole}");
+        let (l, t, r, b) = first;
+        let (start, end) = (
+            h.on_screen(0, (l + 1.0, (t + b) / 2.0)),
+            h.on_screen(0, (r - 1.0, (t + b) / 2.0)),
+        );
+
+        // A plain click selects nothing.
+        h.click(start);
+        assert_eq!(h.doc().selection, None);
+        // Dragging over the line, both ways.
+        for (from, to) in [(start, end), (end, start)] {
+            h.press(from);
+            h.move_to(from + (to - from) / 2.0);
+            h.move_to(to);
+            h.release(to);
+            assert_eq!(h.copied().as_deref(), Some(whole.as_str()));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Two clicks select the word, three the line.
+        h.click(start);
+        assert_eq!(h.doc().selection, None);
+        h.click(start);
+        assert_eq!(h.copied().as_deref(), Some("Avloppsvatten"));
+        h.click(start);
+        assert_eq!(h.copied().as_deref(), Some(whole.as_str()));
+        h.key(Key::Escape);
+        assert_eq!(h.doc().selection, None);
+
+        // Everything, also pages that have not been on screen.
+        h.shortcut(Modifiers::COMMAND, Key::A);
+        let all = h.copied().unwrap();
+        assert_eq!(all.matches("Avloppsvatten leds").count(), 3);
+    }
+
+    /// Two pages with a table of contents, and links on the first page to
+    /// the second and to `address`.
+    fn linked(name: &str, address: &str) -> Pages {
+        let data = format!(
+            "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842]\n\
+             /Annots [5 0 R 6 0 R] >>\nendobj\n\
+             4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\n\
+             5 0 obj\n<< /Type /Annot /Subtype /Link /Rect [100 700 200 742]\n\
+             /Dest [4 0 R /XYZ 0 800 0] >>\nendobj\n\
+             6 0 obj\n<< /Type /Annot /Subtype /Link /Rect [300 700 400 742]\n\
+             /A << /S /URI /URI ({address}) >> >>\nendobj\n\
+             7 0 obj\n<< /First 8 0 R /Last 8 0 R >>\nendobj\n\
+             8 0 obj\n<< /Title (Andra sidan) /Dest [4 0 R /Fit] >>\nendobj\n\
+             trailer\n<< /Root 1 0 R >>\n"
+        );
+        let file = Pages::new(name, 1);
+        std::fs::write(&file.0, data).unwrap();
+        file
+    }
+
+    fn has_links(app: &GlimtApp) -> bool {
+        app.tabs.current().is_some_and(|d| d.link_count(0) == 2)
+    }
+
+    #[test]
+    fn links_inside_and_out_of_the_document() {
+        let file = linked("links", "https://example.com/sida");
+        let mut h = Harness::new(vec![file.0.clone()]);
+        until_tabs(&mut h, 1);
+        h.until("links", has_links);
+        h.click(h.on_screen(0, (350.0, 120.0)));
+        let Some(Leaving::Ask(address)) = &h.app.leaving else {
+            panic!("not asked");
+        };
+        assert_eq!(address.as_str(), "https://example.com/sida");
+        // Escape declines; nothing is opened without a click on "Öppna".
+        h.step(|_| {});
+        h.key(Key::Escape);
+        h.step(|_| {});
+        assert!(h.app.leaving.is_none());
+
+        h.click(h.on_screen(0, (150.0, 120.0)));
+        assert_eq!(h.view().current_page(), 1);
+
+        let file = linked("blocked", "file:///bin/sh");
+        h.drop_file(file.0.clone());
+        until_tabs(&mut h, 2);
+        h.until("links", has_links);
+        h.click(h.on_screen(0, (350.0, 120.0)));
+        assert!(matches!(&h.app.leaving, Some(Leaving::Blocked(_))));
+    }
+
+    #[test]
+    fn side_panel_shows_pages_contents_and_search() {
+        let file = linked("panel", "https://example.com/");
+        let mut h = Harness::new(vec![file.0.clone()]);
+        until_tabs(&mut h, 1);
+        h.until_sharp();
+        h.shortcut(Modifiers::COMMAND, Key::B);
+        assert_eq!(h.app.panel, Some(Panel::Pages));
+        h.step(|_| {});
+        // The second thumbnail is beside the first.
+        h.click(egui::pos2(205.0, 220.0));
+        assert_eq!(h.view().current_page(), 1);
+
+        h.until("contents", |a| {
+            a.tabs.current().is_some_and(|d| d.outline.is_some())
+        });
+        h.app.tabs.current_mut().unwrap().go_to_page(0);
+        h.app.set_panel(Some(Panel::Outline));
+        h.step(|_| {});
+        h.step(|_| {});
+        h.click(egui::pos2(120.0, 134.0));
+        assert_eq!(h.view().current_page(), 1, "clicked the entry");
+
+        // Search takes over the panel and gives it back.
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        assert_eq!(h.app.panel, Some(Panel::Search));
+        assert!(h.doc().search.open);
+        h.key(Key::Escape);
+        assert_eq!(h.app.panel, Some(Panel::Outline));
+        assert!(!h.doc().search.open);
+        h.shortcut(Modifiers::COMMAND, Key::B);
+        assert_eq!(h.app.panel, None);
     }
 }
