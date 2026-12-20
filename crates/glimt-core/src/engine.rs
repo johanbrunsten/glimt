@@ -140,6 +140,44 @@ impl PageText {
     }
 }
 
+/// What a link or an entry in the table of contents leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// A place in the same document.
+    Page {
+        page: usize,
+        /// Distance from the top of the page in points, if given.
+        y: Option<f32>,
+    },
+    /// An address outside the document, as written in it. Not to be trusted.
+    Uri(String),
+}
+
+/// A link on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    /// In points from the page's corner: (left, top, right, bottom).
+    pub area: (f32, f32, f32, f32),
+    pub action: Action,
+}
+
+impl Link {
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        let (left, top, right, bottom) = self.area;
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    }
+}
+
+/// An entry in the table of contents. Its children follow it, one deeper.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineItem {
+    pub title: String,
+    pub depth: usize,
+    /// Whether the document wants its children to be shown from the start.
+    pub open: bool,
+    pub action: Option<Action>,
+}
+
 /// Errors from the engine. Messages are for logs; the UI maps variants to
 /// user-facing Swedish text.
 #[derive(Debug)]
@@ -217,6 +255,17 @@ pub trait PdfDocument {
 
     /// Interprets page `index` (0-based) so that it can be rasterised.
     fn prepare_page(&self, index: usize, cancel: &CancelToken) -> Result<Self::Page, EngineError>;
+
+    /// The table of contents, in order. Empty if there is none.
+    fn outline(&self) -> Result<Vec<OutlineItem>, EngineError> {
+        Ok(Vec::new())
+    }
+
+    /// The links on page `index`, the topmost last.
+    fn links(&self, index: usize) -> Result<Vec<Link>, EngineError> {
+        let _ = index;
+        Ok(Vec::new())
+    }
 
     /// Renders all of page `index` at `scale` (1.0 = 72 dpi).
     fn render_page(&self, index: usize, scale: f32) -> Result<RgbaImage, EngineError> {

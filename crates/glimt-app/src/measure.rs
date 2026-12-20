@@ -179,6 +179,42 @@ impl ScrollTest {
     }
 }
 
+/// `--measure-tabs`: goes round the tabs and times how long it takes until
+/// each is sharp on screen.
+#[derive(Default)]
+pub struct TabTest {
+    since: Option<Instant>,
+    times: Vec<f64>,
+}
+
+impl TabTest {
+    /// One step per frame. Returns whether the test is finished.
+    pub fn step(&mut self, tabs: &mut crate::tabs::Tabs) -> bool {
+        const SWITCHES: usize = 30;
+        let Some(doc) = tabs.current() else {
+            return true;
+        };
+        if doc.quality != Quality::Sharp {
+            return false;
+        }
+        if let Some(since) = self.since.take() {
+            self.times.push(ms(since.elapsed()));
+        }
+        if self.times.len() == SWITCHES {
+            if let Some((min, median, max)) = summary(&self.times) {
+                println!(
+                    "tab_switch median={median:.1} ms min={min:.1} max={max:.1} tabs={} n={SWITCHES}",
+                    tabs.len()
+                );
+            }
+            return true;
+        }
+        self.since = Some(Instant::now());
+        tabs.step(true);
+        false
+    }
+}
+
 /// `--measure-search`: times the index and the search, without a window.
 pub fn search(path: &Path, text: &str) -> Result<(), String> {
     const RUNS: usize = 20;

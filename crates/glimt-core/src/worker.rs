@@ -20,8 +20,8 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{
-    EngineError, PageSize, PageText, PdfDocument, PdfEngine, PixelRect, PreparedPage, RgbaImage,
-    Source,
+    EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
+    PreparedPage, RgbaImage, Source,
 };
 use crate::index::{Hit, IndexedPage, Query};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -101,6 +101,13 @@ pub enum Event {
     /// Text asked for with [`DocumentWorker::want_text`]. Empty if it could
     /// not be extracted.
     Text { page: usize, text: Arc<PageText> },
+    /// Links asked for with [`DocumentWorker::want_links`].
+    Links { page: usize, links: Vec<Link> },
+    /// The table of contents. Comes once, when all page sizes are known.
+    Outline {
+        items: Vec<OutlineItem>,
+        took: Duration,
+    },
     /// Every page is indexed.
     Indexed {
         /// Since the document was opened.
@@ -189,6 +196,8 @@ struct State {
     recent: Vec<usize>,
     /// Pages whose text the UI waits for, most urgent first.
     wanted_text: Vec<usize>,
+    /// Pages whose links the UI waits for.
+    wanted_links: VecDeque<usize>,
     index: Vec<Slot>,
     /// Where to look for the next page to index.
     index_from: usize,
@@ -203,6 +212,7 @@ impl State {
         self.closed = true;
         self.wanted.clear();
         self.wanted_text.clear();
+        self.wanted_links.clear();
         self.index_queue.clear();
         self.search = None;
         for running in &self.running {
@@ -235,7 +245,9 @@ impl State {
         if let Some((page, purpose, cancel)) = &self.preparing {
             let keep = match purpose {
                 Purpose::Show => self.is_wanted(*page),
-                Purpose::Index => self.unprepared().is_none_or(|p| p == *page),
+                Purpose::Index => {
+                    self.unprepared().is_none_or(|p| p == *page) && self.wanted_links.is_empty()
+                }
             };
             if !keep {
                 cancel.cancel();
@@ -471,6 +483,24 @@ impl DocumentWorker {
         self.shared.text_work.notify_all();
     }
 
+    /// Replaces the pages whose links are wanted. They arrive as
+    /// [`Event::Links`].
+    pub fn want_links(&self, pages: Vec<usize>) {
+        let mut state = self.shared.lock();
+        state.wanted_links = pages.into();
+        state.cancel_preparing();
+        drop(state);
+        self.shared.document_work.notify_all();
+    }
+
+    /// The text of a page, if it has been indexed yet.
+    pub fn indexed(&self, page: usize) -> Option<Arc<IndexedPage>> {
+        match self.shared.lock().index.get(page) {
+            Some(Slot::Done(text)) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
     /// Replaces the current search. Pages are searched from page `from`
     /// on, and then from the first. Returns the id of the search; `None`
     /// as query only stops the current one.
@@ -623,7 +653,15 @@ fn plausible(size: PageSize) -> bool {
     ok(size.width) && ok(size.height)
 }
 
-/// Prepares wanted pages, and reads page sizes when there is nothing else.
+/// What the document thread does next.
+enum Task {
+    Prepare(usize, Purpose),
+    Links(usize),
+    Sizes,
+    Outline,
+}
+
+/// Prepares wanted pages, and reads the rest when there is nothing else.
 fn serve(
     doc: &impl PdfDocument,
     page_count: usize,
@@ -632,6 +670,7 @@ fn serve(
     out: &Emitter,
 ) {
     let mut sized = 1;
+    let mut outlined = false;
     loop {
         let mut state = shared.lock();
         let next = loop {
@@ -639,10 +678,16 @@ fn serve(
                 return;
             }
             if let Some(page) = state.unprepared() {
-                break Some((page, Purpose::Show));
+                break Task::Prepare(page, Purpose::Show);
+            }
+            if let Some(page) = state.wanted_links.pop_front() {
+                break Task::Links(page);
             }
             if sized < page_count {
-                break None;
+                break Task::Sizes;
+            }
+            if !outlined {
+                break Task::Outline;
             }
             if let Some(page) = state.next_to_index() {
                 match state.pages.get(&page) {
@@ -653,29 +698,48 @@ fn serve(
                         continue;
                     }
                     // The text thread handles failed pages too.
-                    _ => break Some((page, Purpose::Index)),
+                    _ => break Task::Prepare(page, Purpose::Index),
                 }
             }
             state = wait(&shared.document_work, state);
         };
 
-        let Some((page, purpose)) = next else {
-            drop(state);
-            let end = (sized + SIZE_BATCH).min(page_count);
-            let sizes = (sized..end)
-                .map(|i| {
-                    guarded(|| doc.page_size(i))
-                        .ok()
-                        .filter(|s| plausible(*s))
-                        .unwrap_or(first_size)
-                })
-                .collect();
-            out.emit(Event::Sizes {
-                first: sized,
-                sizes,
-            });
-            sized = end;
-            continue;
+        let (page, purpose) = match next {
+            Task::Prepare(page, purpose) => (page, purpose),
+            Task::Links(page) => {
+                drop(state);
+                // A page whose links cannot be read has none.
+                let links = guarded(|| doc.links(page)).unwrap_or_default();
+                out.emit(Event::Links { page, links });
+                continue;
+            }
+            Task::Outline => {
+                drop(state);
+                outlined = true;
+                let t = Instant::now();
+                let items = guarded(|| doc.outline()).unwrap_or_default();
+                let took = t.elapsed();
+                out.emit(Event::Outline { items, took });
+                continue;
+            }
+            Task::Sizes => {
+                drop(state);
+                let end = (sized + SIZE_BATCH).min(page_count);
+                let sizes = (sized..end)
+                    .map(|i| {
+                        guarded(|| doc.page_size(i))
+                            .ok()
+                            .filter(|s| plausible(*s))
+                            .unwrap_or(first_size)
+                    })
+                    .collect();
+                out.emit(Event::Sizes {
+                    first: sized,
+                    sizes,
+                });
+                sized = end;
+                continue;
+            }
         };
 
         let cancel = CancelToken::default();

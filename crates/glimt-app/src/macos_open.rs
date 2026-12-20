@@ -14,7 +14,7 @@
 use objc2::ffi;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{class, msg_send, sel};
-use objc2_foundation::{NSArray, NSURL};
+use objc2_foundation::{NSArray, NSString, NSURL};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -101,4 +101,20 @@ unsafe extern "C-unwind" fn open_urls(
             ctx.request_repaint();
         }
     }));
+}
+
+/// Opens a web or mail address in the program the user has chosen for it.
+pub fn open_url(address: &str) -> Result<(), String> {
+    let url = NSURL::URLWithString(&NSString::from_str(address)).ok_or("not a valid address")?;
+    // SAFETY: standard AppKit selectors with correct signatures; `url` lives
+    // through the call.
+    let opened: bool = unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![workspace, openURL: &*url]
+    };
+    if opened {
+        Ok(())
+    } else {
+        Err("no program for the address".into())
+    }
 }

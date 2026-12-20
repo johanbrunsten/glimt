@@ -205,7 +205,12 @@ fn rendered(w: &DocumentWorker) -> RenderJob {
     loop {
         match w.wait_event(Duration::from_secs(30)) {
             Some(Event::Rendered { job, .. }) => return job,
-            Some(Event::Opened { .. } | Event::Sizes { .. } | Event::Indexed { .. }) => {}
+            Some(
+                Event::Opened { .. }
+                | Event::Sizes { .. }
+                | Event::Outline { .. }
+                | Event::Indexed { .. },
+            ) => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -269,7 +274,7 @@ fn reports_every_page_size() {
                 known += sizes.len();
             }
             Some(Event::Opened { page_count, .. }) => assert_eq!(page_count, 100),
-            Some(Event::Indexed { .. }) => {}
+            Some(Event::Outline { .. } | Event::Indexed { .. }) => {}
             other => panic!("unexpected {other:?}"),
         }
     }

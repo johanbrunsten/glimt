@@ -6,13 +6,14 @@ pub mod engine;
 pub mod index;
 pub mod mupdf_engine;
 mod mupdf_raw;
+pub mod select;
 pub mod selftest;
 pub mod worker;
 
 pub use cancel::CancelToken;
 pub use engine::{
-    EngineError, PageSize, PageText, PdfDocument, PdfEngine, PixelRect, PreparedPage, Quad,
-    RgbaImage, Source,
+    Action, EngineError, Link, OutlineItem, PageSize, PageText, PdfDocument, PdfEngine, PixelRect,
+    PreparedPage, Quad, RgbaImage, Source,
 };
 pub use index::{Hit, IndexedPage, Query};
 pub use mupdf_engine::{MuPdfDocument, MuPdfEngine, MuPdfPage};

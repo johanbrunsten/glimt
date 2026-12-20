@@ -25,6 +25,12 @@ pub fn preview(page: usize, size: PageSize) -> RenderJob {
     RenderJob::new(page, scale, size.pixels(scale))
 }
 
+/// The job for a page's thumbnail, at most `side` pixels wide and high.
+pub fn thumbnail(page: usize, size: PageSize, side: f32) -> RenderJob {
+    let scale = side / size.width.max(size.height);
+    RenderJob::new(page, scale, size.pixels(scale))
+}
+
 /// The tiles of a page `whole` pixels large that overlap the pixel range
 /// `x.0..x.1`, `y.0..y.1`.
 pub fn grid(whole: PixelRect, x: (f64, f64), y: (f64, f64)) -> impl Iterator<Item = PixelRect> {
@@ -120,6 +126,12 @@ impl TileCache {
             }
         }
         self.frame += 1;
+    }
+
+    /// Drops everything but the tiles that `keep` accepts.
+    pub fn retain(&mut self, keep: impl Fn(&RenderJob) -> bool) {
+        self.entries.retain(|job, _| keep(job));
+        self.bytes = self.entries.keys().map(bytes).sum();
     }
 
     pub fn bytes(&self) -> usize {

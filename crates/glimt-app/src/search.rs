@@ -2,16 +2,14 @@
 //! one, and the panel that shows them.
 
 use crate::strings;
+use crate::texts::Texts;
 use eframe::egui::{
     self, text::LayoutJob, vec2, Align, Color32, FontId, Key, Layout, Modifiers, RichText, Sense,
     TextFormat,
 };
-use glimt_core::{DocumentWorker, Hit, PageHits, PageText, Quad, Query, SearchProgress};
-use std::collections::HashMap;
+use glimt_core::{DocumentWorker, Hit, PageHits, Quad, Query, SearchProgress};
 use std::ops::Range;
-use std::sync::Arc;
 
-pub const PANEL_WIDTH: f32 = 280.0;
 const ROW: f32 = 46.0;
 /// Characters of context before and after a match in the list.
 const BEFORE: usize = 16;
@@ -59,10 +57,6 @@ pub struct Search {
     scroll_list: bool,
     /// The page and match to bring into view when its place is known.
     pub reveal: Option<(usize, Hit)>,
-    /// Text with positions, for the pages on screen.
-    texts: HashMap<usize, Arc<PageText>>,
-    /// Pages last asked for.
-    asked: Vec<usize>,
     /// The document's text: bytes, once it is all indexed.
     pub indexed: Option<usize>,
 }
@@ -162,6 +156,11 @@ impl Search {
         self.choose((chosen + step) % self.total);
     }
 
+    /// Whether the search found something on `page`.
+    pub fn has_hits(&self, page: usize) -> bool {
+        self.on_page(page).is_some()
+    }
+
     fn on_page(&self, page: usize) -> Option<&Found> {
         let i = self
             .found
@@ -191,38 +190,17 @@ impl Search {
         self.running
     }
 
-    /// Asks for the positions on pages that show matches, and forgets those
-    /// no longer near the screen.
-    pub fn want_texts(&mut self, worker: &DocumentWorker, near: Range<usize>) {
-        let reveal = self.reveal.map(|(page, _)| page);
-        self.texts
-            .retain(|page, _| near.contains(page) || reveal == Some(*page));
-        let mut pages: Vec<usize> = reveal.into_iter().collect();
-        pages.extend(near.filter(|p| Some(*p) != reveal && self.on_page(*p).is_some()));
-        pages.retain(|page| !self.texts.contains_key(page));
-        if pages != self.asked {
-            self.asked.clone_from(&pages);
-            worker.want_text(pages);
-        }
-    }
-
-    pub fn receive_text(&mut self, page: usize, text: Arc<PageText>) {
-        self.texts.insert(page, text);
-        // If it has been asked for anew since, the answer is the same.
-        self.asked.retain(|p| *p != page);
-    }
-
     /// Where the match to reveal is, once known. Empty if it has no place.
-    pub fn take_reveal(&mut self) -> Option<(usize, Vec<Quad>)> {
+    pub fn take_reveal(&mut self, texts: &Texts) -> Option<(usize, Vec<Quad>)> {
         let (page, hit) = self.reveal?;
-        let quads = self.texts.get(&page)?.quads(hit.range());
+        let quads = texts.get(page)?.quads(hit.range());
         self.reveal = None;
         Some((page, quads))
     }
 
     /// The areas to mark on `page`, and whether each is the chosen match.
-    pub fn marks(&self, page: usize) -> Vec<(Quad, bool)> {
-        let (Some(found), Some(text)) = (self.on_page(page), self.texts.get(&page)) else {
+    pub fn marks(&self, page: usize, texts: &Texts) -> Vec<(Quad, bool)> {
+        let (Some(found), Some(text)) = (self.on_page(page), texts.get(page)) else {
             return Vec::new();
         };
         let chosen = self.chosen.and_then(|n| n.checked_sub(found.first));
@@ -238,23 +216,9 @@ impl Search {
     pub fn panel(&mut self, ui: &mut egui::Ui, pages: usize) -> Option<Action> {
         let mut action = None;
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close = ui
-                    .add(
-                        egui::Button::new("×")
-                            .min_size(vec2(24.0, 24.0))
-                            .frame(false),
-                    )
-                    .on_hover_text(strings::with_shortcut(strings::SEARCH_CLOSE, "Esc"));
-                if close.clicked() {
-                    action = Some(Action::Close);
-                }
-                if let Some(a) = self.field(ui) {
-                    action = Some(a);
-                }
-            });
-        });
+        if let Some(a) = self.field(ui) {
+            action = Some(a);
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
@@ -488,6 +452,7 @@ fn snippet(text: &str, hit: Hit) -> (String, String, String) {
 mod tests {
     use super::*;
     use glimt_core::IndexedPage;
+    use std::sync::Arc;
 
     fn of(text: &str, query: &str) -> (String, String, String) {
         let page = IndexedPage::new(text.to_owned());

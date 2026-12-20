@@ -8,13 +8,18 @@
 mod app;
 mod dialog;
 mod document;
+mod external;
 mod fonts;
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos_open;
 mod measure;
+mod panel;
 mod search;
+mod selection;
 mod strings;
+mod tabs;
+mod texts;
 mod tiles;
 mod view;
 
@@ -43,6 +48,7 @@ glimt [FIL.pdf ...]
   --exit-after-first-frame  Avsluta direkt efter första bildrutan (mätning)
   --measure-open N          Öppna filen N gånger i samma fönster, skriv ut
                             tiden till första sidan och avsluta
+  --measure-tabs            Byt flik 30 gånger bland filerna, skriv ut tider
   --measure-scroll          Scrolla, zooma och hoppa i filen automatiskt,
                             skriv ut bildfrekvens och väntetider och avsluta
   --measure-search TEXT     Sök i filen utan fönster, skriv ut tiderna för
@@ -53,7 +59,8 @@ glimt [FIL.pdf ...]
 
 Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
 mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
-dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.";
+dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
+GLIMT_SMOKE_PANEL=pages|outline visar sidopanelen.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -65,6 +72,7 @@ struct Args {
     probe_gpu: bool,
     measure_open: Option<u32>,
     measure_scroll: bool,
+    measure_tabs: bool,
     measure_search: Option<String>,
     files: Vec<PathBuf>,
 }
@@ -92,6 +100,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                 out.measure_search = Some(text.ok_or("--measure-search kräver en text")?);
             }
             Some("--measure-scroll") => out.measure_scroll = true,
+            Some("--measure-tabs") => out.measure_tabs = true,
             // macOS passes -psn_* when launched from Finder on old systems.
             Some(s) if s.starts_with("-psn_") => {}
             Some(s) if s.starts_with('-') => return Err(format!("okänd flagga: {s}")),
@@ -218,6 +227,8 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         smoke_search: std::env::var("GLIMT_SMOKE_SEARCH").ok(),
         measure_open: args.measure_open,
         measure_scroll: args.measure_scroll,
+        measure_tabs: args.measure_tabs,
+        smoke_panel: std::env::var("GLIMT_SMOKE_PANEL").ok(),
         files: args.files,
     };
     let mut winit_app = eframe::create_native(
