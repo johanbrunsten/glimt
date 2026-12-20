@@ -238,3 +238,11 @@ På batteri sjönk bildfrekvensen i vissa körningar till 47–62 fps för samma
 Målen var första träff inom 200 ms och sökning i färdigt index inom 50 ms. Tiderna gäller bakgrundstrådarna; till det kommer upp till en bildruta innan träffen syns. "Textindex klart" är mätt utan fönster. Under läsning tar det längre, eftersom renderingen går före.
 
 Första sidan (28–42 ms för textfilerna) och scroll (119–120 fps) är oförändrade mot M2. Toppminnet för 100 MB-filerna var 457–491 MB. En körning med avstängd skärm gav 784 fps och 765 MB: utan skärmsynk hinner fler bildrutor köas. En annan gav 2 fps för `scan`, vilket inte återkom i tre omkörningar och inte är förklarat.
+
+## D-016 CI körs sällan (2026-12-20)
+
+**Problem:** repot var tillfälligt privat och de ingående Actions-minuterna tog slut. Samma kod kördes vid push, i PR:en och efter sammanslagning, och tre små Dependabot-PR:er gav sex fulla körningar.
+
+**Beslut:** CI körs på PR:er, vid versionstaggar och manuellt. Ändringar i enbart dokumentation startar inget. Dependabots PR:er får bara `cargo deny`. Benchmark körs vid taggar och manuellt med `bench=true`.
+
+**Följder:** `main` körs inte efter en sammanslagning, så PR:en måste vara uppdaterad mot `main` när den slås ihop. Fel på Windows syns först när PR:en öppnas. En PR kan bara återanvända byggcache från sig själv och från `main`; kör `gh workflow run CI --ref main` om cachen har gått ut, annars kan Windows-bygget ta upp till en timme. Repot ska vara publikt, eftersom vanliga GitHub-körare då är gratis.

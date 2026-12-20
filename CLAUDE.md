@@ -23,8 +23,10 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 ## Bygg inte (v1)
 Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, sökning över flikar, regex-sökning, uppslagsvy, egen titelrad, filassociation/registerändringar på Windows.
 
-## Kvalitetsgrindar (CI, varje push/PR)
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar.
+## Kvalitetsgrindar (CI på PR:er, taggar och manuellt, D-016)
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar; den körs vid taggar och med `gh workflow run CI --ref GREN -f bench=true`.
+
+En push utan PR startar ingen CI. Kör grindarna lokalt före push och öppna PR:en när milstolpen är klar. Dependabots PR:er får bara `cargo deny`: starta full CI manuellt på grenen före sammanslagning.
 
 ## Sanning om status
 - Påstå aldrig att något fungerar utan att det har körts. Skilj på **byggt**, **testat** och **mätt**.
