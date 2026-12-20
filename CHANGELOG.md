@@ -2,7 +2,7 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [0.1.0]
+## [0.1.0] - 2026-12-20
 
 Första versionen för vardagsbruk.
 

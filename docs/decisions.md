@@ -345,3 +345,7 @@ M1 Pro, 120 Hz, nätström, skärmen på, `scripts/bench.py` en gång. Kallstart
 Kallstarten räknas från `main` och med programmet i systemets filcache. Start direkt efter omstart av datorn är inte mätt. De 315–360 ms som mättes i M5 berodde på att datorn var belastad.
 
 `vector` ligger utanför målet för första sidan (314 ms). Filen är gjord för att vara tung och är inte 100 MB-filen som målet gäller.
+
+**Windows (2026-12-20):** användaren har provat CI-bygget på en riktig Windows-dator. Scroll, sökning och övrigt upplevs lika snabbt som på macOS. Det är en bedömning, inga värden är uppmätta. Fjärrskrivbord, datorer utan grafikkort och flera skärmar är inte bekräftade.
+
+**WARP i CI:** `--probe-gpu` fyller en bild på 1920 × 1080 på 5,7 ms. Ritningen förklarar alltså inte de 1–2 fps som D-014 beskriver. Orsaken är troligen hur fönstret visas, men det är inte fastställt.
