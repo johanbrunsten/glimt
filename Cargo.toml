@@ -4,7 +4,7 @@ members = ["crates/glimt-core", "crates/glimt-app"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/johanbrunsten/glimt"

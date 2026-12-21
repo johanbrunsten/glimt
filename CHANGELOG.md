@@ -2,7 +2,7 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-21
 
 ### Ändrat
 - Mellanslag och Page Down flyttar en hel skärmhöjd, inte 90 %.

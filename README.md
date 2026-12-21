@@ -2,7 +2,7 @@
 
 En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt är byggd för stora, textrika PDF-filer: att öppna och söka ska kännas omedelbart.
 
-> **Status: version 0.1.0.** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Den har ljust och mörkt utseende och öppnar flikarna igen där du slutade läsa. Se [milstolparna](#milstolpar).
+> **Status: version 0.1.1.** Glimt öppnar flera PDF-filer i flikar och låter dig läsa, söka, markera och kopiera text och följa länkar. Den har ljust och mörkt utseende och öppnar flikarna igen där du slutade läsa. Se [milstolparna](#milstolpar).
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
