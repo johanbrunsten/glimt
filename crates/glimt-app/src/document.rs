@@ -359,7 +359,7 @@ impl Document {
             }
             Action::Next => self.search.step(true),
             Action::Previous => self.search.step(false),
-            Action::Choose(number) => self.search.choose(number),
+            Action::Choose(number) => self.search.choose_clicked(number),
             Action::Close => self.search.close(&self.worker),
         }
     }

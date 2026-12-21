@@ -676,7 +676,12 @@ impl GlimtApp {
             .show(ui, |ui| {
                 let choice = panel::header(ui, shown);
                 match shown {
-                    Panel::Pages => panel::pages(ui, doc, &self.look, follow),
+                    Panel::Pages => {
+                        if panel::pages(ui, doc, &self.look, follow) {
+                            // The list stays where it is.
+                            self.followed = doc.view.as_ref().map(|v| (doc.id, v.current_page()));
+                        }
+                    }
                     Panel::Outline => panel::outline(ui, doc),
                     Panel::Search => {
                         let pages = doc.page_count();
@@ -2117,25 +2122,125 @@ mod tests {
         });
     }
 
-    /// The list stays put when a page in it is clicked, however low.
+    /// A document with as many entries in its contents as it has pages.
+    fn with_contents(name: &str, pages: usize) -> Pages {
+        let file = Pages::new(name, pages);
+        let text = std::fs::read_to_string(&file.0).unwrap();
+        let root = pages + 3;
+        let mut more = format!(
+            "{root} 0 obj\n<< /First {} 0 R /Last {} 0 R >>\nendobj\n",
+            root + 1,
+            root + pages
+        );
+        for i in 0..pages {
+            let next = if i + 1 < pages {
+                format!("/Next {} 0 R", root + 2 + i)
+            } else {
+                String::new()
+            };
+            more += &format!(
+                "{} 0 obj\n<< /Title (Kapitel {i}) /Dest [{} 0 R /Fit] {next} >>\nendobj\n",
+                root + 1 + i,
+                i + 3
+            );
+        }
+        let text = text
+            .replace(
+                "/Pages 2 0 R >>",
+                &format!("/Pages 2 0 R /Outlines {root} 0 R >>"),
+            )
+            .replace("trailer", &format!("{more}trailer"));
+        std::fs::write(&file.0, text).unwrap();
+        file
+    }
+
+    impl Harness {
+        fn offset(&self, list: &'static str) -> f32 {
+            let id = if list == panel::HITS {
+                0
+            } else {
+                self.doc().id
+            };
+            panel::Shown::load(&self.ctx, (list, id)).unwrap().offset
+        }
+
+        /// Scrolls the list in the side panel to its end and clicks at every
+        /// height in it. Nothing but the wheel may move it, in any frame.
+        fn list_stays_when_clicked(&mut self, list: &'static str) {
+            for from_top in [false, true] {
+                let at = egui::pos2(120.0, self.size.y - 200.0);
+                self.move_to(at);
+                for _ in 0..40 {
+                    self.step(|input| {
+                        input.events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, if from_top { 5000.0 } else { -5000.0 }),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Trackpad,
+                            modifiers: Modifiers::NONE,
+                        });
+                    });
+                }
+                for _ in 0..20 {
+                    self.step(|_| {});
+                }
+                let before = self.offset(list);
+                assert_eq!(before == 0.0, from_top, "{list} at {before}");
+                let mut y = self.size.y - 4.0;
+                while y > self.size.y - 330.0 {
+                    self.move_to(egui::pos2(120.0, y));
+                    self.press(egui::pos2(120.0, y));
+                    self.release(egui::pos2(120.0, y));
+                    for _ in 0..6 {
+                        self.step(|_| {});
+                        assert_eq!(self.offset(list), before, "{list} moved, clicked at {y}");
+                    }
+                    y -= 13.0;
+                }
+            }
+        }
+    }
+
     #[test]
     fn clicked_thumbnails_stay_where_they_are() {
-        let file = Pages::new("thumbs", 50);
+        // An odd number: the last row has one page.
+        let file = Pages::new("thumbs", 51);
         let mut h = Harness::new(vec![file.0.clone()]);
         h.until_sharp();
-        h.shortcut(Modifiers::COMMAND, Key::B);
+        h.app.set_panel(Some(Panel::Pages));
         h.step(|_| {});
+        h.list_stays_when_clicked(panel::PAGES);
+    }
+
+    #[test]
+    fn clicked_contents_stay_where_they_are() {
+        let file = with_contents("contents", 60);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.until("contents", |a| {
+            a.tabs.current().is_some_and(|d| d.outline.is_some())
+        });
+        h.app.set_panel(Some(Panel::Outline));
         h.step(|_| {});
-        // The third row of thumbnails, close to the bottom of the window.
-        let low = h.size.y - 60.0;
-        h.click(egui::pos2(205.0, low));
-        let right = h.view().current_page();
-        assert!(right >= 3 && right % 2 == 1, "page {right}");
-        for _ in 0..3 {
-            h.step(|_| {});
+        h.list_stays_when_clicked(panel::OUTLINE);
+    }
+
+    #[test]
+    fn clicked_hits_stay_where_they_are() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until("page", |a| a.tabs.current().is_some());
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        h.step(|_| {});
+        h.type_text("e");
+        h.until("hits", searched);
+        assert!(h.doc().search.position().1 > 15);
+        h.list_stays_when_clicked(panel::HITS);
+        // But the next one, out of view, is brought in.
+        let before = h.offset(panel::HITS);
+        for _ in 0..12 {
+            h.shortcut(NEXT_HIT.modifiers, NEXT_HIT.logical_key);
         }
-        h.click(egui::pos2(90.0, low));
-        assert_eq!(h.view().current_page(), right - 1, "the list moved");
+        assert!(h.offset(panel::HITS) != before);
     }
 
     #[test]

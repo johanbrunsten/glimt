@@ -4,8 +4,8 @@ use crate::document::Document;
 use crate::look::Look;
 use crate::{strings, theme};
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontId, Layout, Rect, RichText,
-    Sense, Shape, Stroke, StrokeKind, TextFormat,
+    self, pos2, scroll_area::ScrollAreaOutput, text::LayoutJob, vec2, Align, Align2, Color32,
+    FontId, Layout, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextFormat,
 };
 use glimt_core::{Action as Target, OutlineItem};
 use std::collections::HashSet;
@@ -51,27 +51,35 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Option<Panel>> {
 const THUMBNAIL: f32 = 150.0;
 const THUMBNAIL_ROW: f32 = THUMBNAIL + 30.0;
 const COLUMNS: usize = 2;
+/// Names of the lists, for [`Shown`]. They go with the id of the document,
+/// except the matches: all documents share that list.
+pub const PAGES: &str = "pages";
+pub const OUTLINE: &str = "outline";
+pub const HITS: &str = "hits";
 
-/// All pages, two in a row. `follow` brings the page being read into view,
-/// if it is not in view already: one that was just clicked stays where it is.
-pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
-    let Some(view) = &doc.view else { return };
+/// All pages, two in a row. `follow` brings the page being read into view.
+/// Returns whether a page was clicked.
+pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) -> bool {
+    let Some(view) = &doc.view else { return false };
     let (count, current) = (view.page_count(), view.current_page());
     let side = THUMBNAIL * ui.ctx().pixels_per_point().min(2.0);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("thumbnails", doc.id))
         .auto_shrink(false);
-    let shown_rows = ui.scope_id().with(("thumbnail rows", doc.id));
-    let row = current / COLUMNS;
-    if follow && !fully_shown(ui, shown_rows, row) {
-        let middle = (ui.available_height() - THUMBNAIL_ROW) / 2.0;
-        let top = row as f32 * THUMBNAIL_ROW;
-        area = area.vertical_scroll_offset((top - middle).max(0.0));
+    let rows = count.div_ceil(COLUMNS);
+    if follow {
+        // Not drawn before, or for another document: nothing is in view.
+        let shown = Shown::load(ui.ctx(), (PAGES, doc.id)).unwrap_or(Shown {
+            offset: f32::INFINITY,
+            height: ui.available_height(),
+        });
+        if let Some(offset) = shown.reveal(current / COLUMNS, THUMBNAIL_ROW, rows) {
+            area = area.vertical_scroll_offset(offset);
+        }
     }
     let mut clicked = None;
-    area.show_rows(ui, THUMBNAIL_ROW, count.div_ceil(COLUMNS), |ui, rows| {
-        ui.data_mut(|d| d.insert_temp(shown_rows, rows.clone()));
+    let output = area.show_rows(ui, THUMBNAIL_ROW, rows, |ui, rows| {
         for row in rows {
             let size = vec2(ui.available_width(), THUMBNAIL_ROW);
             let (rect, _) = ui.allocate_exact_size(size, Sense::empty());
@@ -88,16 +96,45 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
             }
         }
     });
+    Shown::store(ui.ctx(), (PAGES, doc.id), &output);
     if let Some(page) = clicked {
         doc.go_to_page(page);
     }
+    clicked.is_some()
 }
 
-/// Whether `row` was wholly in view the last time the list was drawn. The
-/// first and last rows drawn may be partly hidden.
-pub fn fully_shown(ui: &egui::Ui, shown_rows: egui::Id, row: usize) -> bool {
-    let rows: Option<std::ops::Range<usize>> = ui.data(|d| d.get_temp(shown_rows));
-    rows.is_some_and(|r| r.start < row && row + 1 < r.end)
+/// The part of a list that was in view the last time it was drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    pub offset: f32,
+    pub height: f32,
+}
+
+impl Shown {
+    pub fn load(ctx: &egui::Context, list: (&'static str, u64)) -> Option<Self> {
+        ctx.data(|d| d.get_temp(egui::Id::unique(("list", list))))
+    }
+
+    pub fn store<R>(ctx: &egui::Context, list: (&'static str, u64), output: &ScrollAreaOutput<R>) {
+        let shown = Self {
+            offset: output.state.unclamped_offset().y,
+            height: output.inner_rect.height(),
+        };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("list", list)), shown));
+    }
+
+    /// Where to scroll to bring `row` to the middle. `None` if all of it is
+    /// in view already. Never past the end, from where the list would spring
+    /// back.
+    pub fn reveal(self, row: usize, row_height: f32, rows: usize) -> Option<f32> {
+        let top = row as f32 * row_height;
+        let end = self.offset + self.height;
+        if top >= self.offset - 0.5 && top + row_height <= end + 0.5 {
+            return None;
+        }
+        let last = (rows as f32 * row_height - self.height).max(0.0);
+        Some((top - (self.height - row_height) / 2.0).clamp(0.0, last))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -238,7 +275,7 @@ pub fn outline(ui: &mut egui::Ui, doc: &mut Document) {
     let section = outline.section(&rows, page);
     let (mut chosen, mut toggled) = (None, None);
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
+    let output = egui::ScrollArea::vertical()
         .id_salt(("outline", id))
         .auto_shrink(false)
         .show_rows(ui, OUTLINE_ROW, rows.len(), |ui, range| {
@@ -251,6 +288,7 @@ pub fn outline(ui: &mut egui::Ui, doc: &mut Document) {
                 }
             }
         });
+    Shown::store(ui.ctx(), (OUTLINE, id), &output);
     if let Some(number) = toggled {
         outline.toggle(number);
     } else if let Some(number) = chosen {
