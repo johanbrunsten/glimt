@@ -74,7 +74,7 @@ const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
 /// reopen them by itself the next time.
 const RESTORE_TRIAL: Duration = Duration::from_secs(10);
 /// Files offered when none is open.
-const RECENT: usize = 8;
+const RECENT: usize = crate::state::MAX_RECENT;
 /// Frames to wait in `--measure-open` so that startup work is not measured.
 const MEASURE_WARMUP_FRAMES: u64 = 10;
 
@@ -367,6 +367,14 @@ impl GlimtApp {
         }
     }
 
+    fn toggle_panel(&mut self) {
+        let panel = match self.panel {
+            Some(_) => None,
+            None => Some(Panel::Pages),
+        };
+        self.set_panel(panel);
+    }
+
     /// Ends the search. Its panel gives way to the one before.
     fn close_search(&mut self) {
         if self.panel == Some(Panel::Search) {
@@ -382,7 +390,7 @@ impl GlimtApp {
         match Document::open(path.clone(), ctx) {
             Ok(mut doc) => {
                 let known = path.to_str().and_then(|p| self.store.find(p));
-                doc.resume = known.map(|k| (k.stamp, k.place));
+                doc.resume = known.map(|k| (k.version, k.place));
                 self.opening = Some(doc);
                 self.opening_shown = true;
             }
@@ -514,11 +522,7 @@ impl GlimtApp {
         }
         if self.tabs.len() > 0 {
             if pressed(&PANEL) {
-                let panel = match self.panel {
-                    Some(_) => None,
-                    None => Some(Panel::Pages),
-                };
-                self.set_panel(panel);
+                self.toggle_panel();
             }
             if pressed(&SEARCH) {
                 self.set_panel(Some(Panel::Search));
@@ -598,24 +602,12 @@ impl GlimtApp {
                     self.dialog.open(frame, &ctx);
                 }
                 if self.tabs.len() > 0 {
-                    let side = self.panel.filter(|p| *p != Panel::Search);
+                    // Pages, contents and search share the panel and the button.
                     let button = ui
-                        .selectable_label(side.is_some(), strings::PANEL)
+                        .selectable_label(self.panel.is_some(), strings::PANEL)
                         .on_hover_text(ctx.format_shortcut(&PANEL));
                     if button.clicked() {
-                        let panel = side.is_none().then_some(Panel::Pages);
-                        self.set_panel(panel);
-                    }
-                    let searching = self.panel == Some(Panel::Search);
-                    let button = ui
-                        .selectable_label(searching, strings::SEARCH)
-                        .on_hover_text(ctx.format_shortcut(&SEARCH));
-                    if button.clicked() {
-                        if searching {
-                            self.close_search();
-                        } else {
-                            self.set_panel(Some(Panel::Search));
-                        }
+                        self.toggle_panel();
                     }
                 }
                 self.look_menu(ui);
@@ -637,8 +629,9 @@ impl GlimtApp {
 
     /// Theme and page mode.
     fn look_menu(&mut self, ui: &mut egui::Ui) {
-        let state = &mut self.store.state;
+        let store = &mut self.store;
         ui.menu_button(strings::LOOK, |ui| {
+            let state = &mut store.state;
             ui.set_min_width(170.0);
             ui.label(RichText::new(strings::PAGE_MODE).weak());
             for (mode, text) in [
@@ -662,6 +655,12 @@ impl GlimtApp {
                 if ui.radio_value(&mut state.theme, theme, text).changed() {
                     ui.ctx().set_theme(theme);
                 }
+            }
+            ui.separator();
+            let mut show = state.show_recent;
+            let choice = ui.checkbox(&mut show, strings::SHOW_RECENT);
+            if choice.on_hover_text(strings::SHOW_RECENT_HINT).changed() {
+                store.show_recent(show);
             }
         });
     }
@@ -899,18 +898,18 @@ impl GlimtApp {
             ui.add_space(6.0);
             let shortcut = ctx.format_shortcut(&OPEN_SHORTCUT);
             ui.label(RichText::new(strings::empty_hint(&shortcut)).weak());
-            let files = &self.store.state.files;
+            let files = &self.store.state.recent;
             if !files.is_empty() {
                 ui.add_space(28.0);
                 ui.label(RichText::new(strings::RECENT).weak());
                 ui.add_space(4.0);
                 for file in files.iter().take(RECENT) {
-                    let path = std::path::Path::new(&file.path);
+                    let path = std::path::Path::new(file);
                     let name = path.file_name().unwrap_or(path.as_os_str());
                     let button = egui::Button::new(name.to_string_lossy()).truncate();
                     let size = egui::vec2(ui.available_width().min(420.0), 26.0);
                     let button = ui.add_sized(size, button.frame_when_inactive(false));
-                    if button.on_hover_text(&file.path).clicked() {
+                    if button.on_hover_text(file).clicked() {
                         chosen = Some(path.to_path_buf());
                     }
                 }
@@ -1697,6 +1696,11 @@ mod tests {
         }
 
         /// Presses Ctrl/Cmd+C and returns what is put on the clipboard.
+        /// The middle of the toolbar, below the row of tabs.
+        fn toolbar_y(&self) -> f32 {
+            tabs::HEIGHT + 20.0
+        }
+
         fn copied(&mut self) -> Option<String> {
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut events = vec![egui::Event::Copy];
@@ -2094,5 +2098,57 @@ mod tests {
             h.key(close);
             assert!(!h.app.help, "{close:?}");
         }
+    }
+
+    #[test]
+    fn space_moves_one_whole_screen() {
+        let file = Pages::new("space", 50);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.key(Key::Space);
+        h.until("scrolled", |a| {
+            let view = a.tabs.current().and_then(|d| d.view.as_ref());
+            view.is_some_and(|v| (v.y() - f64::from(v.viewport().y)).abs() < 0.5)
+        });
+        h.shortcut(Modifiers::SHIFT, Key::Space);
+        h.until("back", |a| {
+            let view = a.tabs.current().and_then(|d| d.view.as_ref());
+            view.is_some_and(|v| v.y().abs() < 0.5)
+        });
+    }
+
+    /// The list stays put when a page in it is clicked, however low.
+    #[test]
+    fn clicked_thumbnails_stay_where_they_are() {
+        let file = Pages::new("thumbs", 50);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.shortcut(Modifiers::COMMAND, Key::B);
+        h.step(|_| {});
+        h.step(|_| {});
+        // The third row of thumbnails, close to the bottom of the window.
+        let low = h.size.y - 60.0;
+        h.click(egui::pos2(205.0, low));
+        let right = h.view().current_page();
+        assert!(right >= 3 && right % 2 == 1, "page {right}");
+        for _ in 0..3 {
+            h.step(|_| {});
+        }
+        h.click(egui::pos2(90.0, low));
+        assert_eq!(h.view().current_page(), right - 1, "the list moved");
+    }
+
+    #[test]
+    fn one_button_for_the_side_panel() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        assert_eq!(h.app.panel, Some(Panel::Search));
+        // The button that closes it is beside "Öppna…".
+        h.click(egui::pos2(110.0, h.toolbar_y()));
+        assert_eq!(h.app.panel, None);
+        assert!(!h.doc().search.open);
+        h.click(egui::pos2(110.0, h.toolbar_y()));
+        assert_eq!(h.app.panel, Some(Panel::Pages));
     }
 }

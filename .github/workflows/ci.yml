@@ -224,6 +224,10 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/glimt.exe dist/glimt-windows-x64.exe
+          # The program is called glimt.exe once unpacked.
+          cp target/release/glimt.exe dist/glimt.exe
+          (cd dist && pwsh -NoProfile -Command \
+            "Compress-Archive -Path glimt.exe -DestinationPath glimt-windows-x64.zip")
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -238,6 +242,7 @@ jobs:
           name: glimt-${{ matrix.name }}
           path: |
             dist/glimt-windows-x64.exe
+            dist/glimt-windows-x64.zip
             dist/Glimt-macos-arm64.zip
           if-no-files-found: error
 
@@ -273,7 +278,7 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" \
-            artifacts/glimt-windows-x64.exe \
+            artifacts/glimt-windows-x64.zip \
             artifacts/Glimt-macos-arm64.zip \
             --title "Glimt $GITHUB_REF_NAME" \
             --notes-file notes.md $prerelease

@@ -5,6 +5,7 @@ use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
 use crate::search::{Action, Search};
 use crate::selection::{Drag, Selection, Unit};
+use crate::state::{file_version, Fingerprint};
 use crate::strings;
 use crate::texts::Texts;
 use crate::tiles::{self, TileCache};
@@ -96,7 +97,8 @@ pub struct Document {
     pub stamp: Option<FileStamp>,
     /// Where the reader was the last time, in that version of the file.
     /// Until the reader moves, since page sizes may still change.
-    pub resume: Option<(FileStamp, Place)>,
+    /// The place last time, and which version of the file it was in.
+    pub resume: Option<(Fingerprint, Place)>,
     pub view: Option<View>,
     pub password: Option<PasswordPrompt>,
     pub timing: OpenTiming,
@@ -220,7 +222,12 @@ impl Document {
                     self.timing.open = took;
                     self.stamp = stamp;
                     // A changed file starts from the beginning.
-                    self.resume = self.resume.filter(|(s, _)| Some(*s) == stamp);
+                    let version = self
+                        .path
+                        .to_str()
+                        .zip(stamp)
+                        .map(|(p, s)| file_version(p, s));
+                    self.resume = self.resume.filter(|(v, _)| Some(*v) == version);
                     let view = self.view.insert(View::new(page_count, first_size));
                     if let Some((_, place)) = self.resume {
                         view.restore(place);
@@ -673,7 +680,7 @@ impl Document {
         }
 
         if keys && !ui.ctx().egui_wants_keyboard_input() {
-            let screen = f64::from(area.height()) * 0.9;
+            let screen = f64::from(area.height());
             let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
             let none = Modifiers::NONE;
             let mut glide = 0.0;
