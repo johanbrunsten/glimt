@@ -314,13 +314,18 @@ impl Search {
         let mut clicked = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        let shown_rows = ui.scope_id().with("hit rows");
         if std::mem::take(&mut self.scroll_list) {
-            if let Some(chosen) = self.chosen {
+            let chosen = self
+                .chosen
+                .filter(|n| !crate::panel::fully_shown(ui, shown_rows, *n));
+            if let Some(chosen) = chosen {
                 let middle = (ui.available_height() - ROW) / 2.0;
                 area = area.vertical_scroll_offset((chosen as f32 * ROW - middle).max(0.0));
             }
         }
         area.show_rows(ui, ROW, self.total, |ui, rows| {
+            ui.data_mut(|d| d.insert_temp(shown_rows, rows.clone()));
             for number in rows {
                 let Some((found, hit)) = self.locate(number) else {
                     continue;

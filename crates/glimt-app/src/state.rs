@@ -3,6 +3,11 @@
 //!
 //! One setting per line, name first. Lines that make no sense are skipped, so
 //! a damaged file costs at most what was damaged.
+//!
+//! The files whose place is remembered are not named: each is known by a
+//! SHA-256 of its path, and the place is used only if a second one, of path,
+//! size and time of change, still matches. Only the few recent files shown
+//! when nothing is open, and the open tabs, are kept as paths.
 
 use crate::look::PageMode;
 use crate::panel::Panel;
@@ -19,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Files whose position is remembered. The oldest is forgotten first.
 const MAX_FILES: usize = 200;
 const MAX_TABS: usize = 100;
+/// Files offered when none is open.
+pub const MAX_RECENT: usize = 8;
 /// A larger file is not ours.
 const MAX_BYTES: u64 = 1024 * 1024;
 const FILE_NAME: &str = "glimt.conf";
@@ -34,11 +41,25 @@ pub struct Window {
     pub maximized: bool,
 }
 
+/// Says which file without naming it.
+pub type Fingerprint = u128;
+
+/// Who the file is: the same until it is moved.
+pub fn file_key(path: &str) -> Fingerprint {
+    fingerprint(path.as_bytes())
+}
+
+/// The file as it is: changes when it is changed.
+pub fn file_version(path: &str, stamp: FileStamp) -> Fingerprint {
+    let text = format!("{path}\0{}\0{}", stamp.size, stamp.modified);
+    fingerprint(text.as_bytes())
+}
+
 /// A file that has been read, and where in it the reader was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read {
-    pub path: String,
-    pub stamp: FileStamp,
+    pub key: Fingerprint,
+    pub version: Fingerprint,
     /// Seconds since 1970.
     pub used: u64,
     pub place: Place,
@@ -57,6 +78,10 @@ pub struct State {
     pub restoring: bool,
     /// The latest first.
     pub files: Vec<Read>,
+    /// Paths, the latest first.
+    pub recent: Vec<String>,
+    /// Whether `recent` is kept at all.
+    pub show_recent: bool,
 }
 
 impl Default for State {
@@ -70,6 +95,8 @@ impl Default for State {
             active: 0,
             restoring: false,
             files: Vec::new(),
+            recent: Vec::new(),
+            show_recent: true,
         }
     }
 }
@@ -128,7 +155,11 @@ impl State {
                 "tab" if !rest.is_empty() && state.tabs.len() < MAX_TABS => {
                     state.tabs.push(unescape(rest));
                 }
-                "file" => state.files.extend(parse_file(rest)),
+                "read" => state.files.extend(parse_file(rest)),
+                "recent" if !rest.is_empty() && state.recent.len() < MAX_RECENT => {
+                    state.recent.push(unescape(rest));
+                }
+                "recent-list" => state.show_recent = rest != "off",
                 _ => {}
             }
         }
@@ -169,12 +200,17 @@ impl State {
         for tab in &self.tabs {
             writeln!(out, "tab {}", escape(tab))?;
         }
+        if !self.show_recent {
+            writeln!(out, "recent-list off")?;
+        }
+        for path in &self.recent {
+            writeln!(out, "recent {}", escape(path))?;
+        }
         for f in &self.files {
-            let (s, p) = (f.stamp, f.place);
+            let p = f.place;
             let fit = name(&FITS, &p.fit).unwrap_or("width");
-            write!(out, "file {} {} {} ", s.size, s.modified, f.used)?;
-            write!(out, "{} {:.2} {fit} {:.4} ", p.page, p.offset, p.zoom)?;
-            writeln!(out, "{}", escape(&f.path))?;
+            write!(out, "read {:032x} {:032x} {} ", f.key, f.version, f.used)?;
+            writeln!(out, "{} {:.2} {fit} {:.4}", p.page, p.offset, p.zoom)?;
         }
         Ok(())
     }
@@ -183,8 +219,15 @@ impl State {
     fn tidy(&mut self) {
         self.files.sort_by_key(|f| std::cmp::Reverse(f.used));
         let mut seen = HashSet::new();
-        self.files.retain(|f| seen.insert(f.path.clone()));
+        self.files.retain(|f| seen.insert(f.key));
         self.files.truncate(MAX_FILES);
+        if self.show_recent {
+            let mut seen = HashSet::new();
+            self.recent.retain(|p| seen.insert(p.clone()));
+            self.recent.truncate(MAX_RECENT);
+        } else {
+            self.recent.clear();
+        }
     }
 
     /// What to write when the file on disk says `disk`. Another Glimt may
@@ -193,9 +236,11 @@ impl State {
     fn merged(mut self, disk: Self, own: bool) -> Self {
         // Sorting is stable: at the same second, what is known here wins.
         self.files.extend(disk.files.iter().cloned());
+        self.recent.extend(disk.recent.iter().cloned());
         if !own {
             self = Self {
                 files: self.files,
+                recent: self.recent,
                 ..disk
             };
         }
@@ -224,12 +269,11 @@ fn parse_window(text: &str) -> Option<Window> {
 }
 
 fn parse_file(text: &str) -> Option<Read> {
-    let mut parts = text.splitn(8, ' ');
+    let mut parts = text.split(' ');
     let mut next = || parts.next();
-    let stamp = FileStamp {
-        size: next()?.parse().ok()?,
-        modified: next()?.parse().ok()?,
-    };
+    let hex = |text: &str| u128::from_str_radix(text, 16).ok();
+    let key = hex(next()?)?;
+    let version = hex(next()?)?;
     let used = next()?.parse().ok()?;
     let place = Place {
         page: next()?.parse().ok()?,
@@ -237,13 +281,81 @@ fn parse_file(text: &str) -> Option<Read> {
         fit: value(&FITS, next()?)?,
         zoom: next()?.parse().ok().filter(|v: &f64| v.is_finite())?,
     };
-    let path = unescape(next().filter(|p| !p.is_empty())?);
     Some(Read {
-        path,
-        stamp,
+        key,
+        version,
         used,
         place,
     })
+}
+
+/// The first 128 bits of the SHA-256 of `data` (FIPS 180-4).
+fn fingerprint(data: &[u8]) -> Fingerprint {
+    let digest = sha256(data);
+    let mut first = [0; 16];
+    first.copy_from_slice(&digest[..16]);
+    u128::from_be_bytes(first)
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
+    for block in message.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choice = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(choice)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(majority);
+            (hh, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(t2));
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0; 32];
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *bytes = word.to_be_bytes();
+    }
+    out
 }
 
 /// Where the file is. `GLIMT_CONFIG_DIR` comes first, for tests.
@@ -369,13 +481,21 @@ impl Store {
 
     /// Notes where the reader is in a file.
     pub fn remember(&mut self, path: &str, stamp: FileStamp, place: Place) {
-        let files = &mut self.state.files;
+        let state = &mut self.state;
+        if state.show_recent && state.recent.first().is_none_or(|p| p != path) {
+            state.recent.retain(|p| p != path);
+            state.recent.insert(0, path.to_owned());
+            state.recent.truncate(MAX_RECENT);
+        }
+        let files = &mut state.files;
+        let key = file_key(path);
         if let Some(first) = files.first() {
-            if first.path == path && first.stamp == stamp && first.place == place {
+            if first.key == key && first.place == place {
                 return;
             }
         }
-        files.retain(|f| f.path != path);
+        let version = file_version(path, stamp);
+        files.retain(|f| f.key != key);
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let used = now.map_or(0, |t| t.as_secs());
         // Stays first even if the clock was set back.
@@ -383,8 +503,8 @@ impl Store {
         files.insert(
             0,
             Read {
-                path: path.to_owned(),
-                stamp,
+                key,
+                version,
                 used,
                 place,
             },
@@ -392,9 +512,18 @@ impl Store {
         files.truncate(MAX_FILES);
     }
 
-    /// What is known about a file.
+    /// What is known about a file. Check `version` before use.
     pub fn find(&self, path: &str) -> Option<&Read> {
-        self.state.files.iter().find(|f| f.path == path)
+        let key = file_key(path);
+        self.state.files.iter().find(|f| f.key == key)
+    }
+
+    /// Stops keeping, or starts keeping, the list of recent files.
+    pub fn show_recent(&mut self, show: bool) {
+        self.state.show_recent = show;
+        if !show {
+            self.state.recent.clear();
+        }
     }
 
     /// Saves changes, though not too often. Returns when to call again.
@@ -469,8 +598,8 @@ mod tests {
 
     fn entry(path: &str, used: u64) -> Read {
         Read {
-            path: path.into(),
-            stamp: STAMP,
+            key: file_key(path),
+            version: file_version(path, STAMP),
             used,
             place: place(7),
         }
@@ -490,6 +619,8 @@ mod tests {
             active: 1,
             restoring: true,
             files: vec![entry("/odd %0A\n name.pdf", 20), entry("/b.pdf", 10)],
+            recent: vec!["/odd %0A\n name.pdf".into(), "/b.pdf".into()],
+            show_recent: true,
         }
     }
 
@@ -508,7 +639,8 @@ mod tests {
         }
         let state = State::parse(
             "glimt 9\n\0\u{1}\nwindow normal NaN 5\nwindow normal 1e30 10 1 1\nactive 99\n\
-             file 1 2\nfile 1 2 3 4 inf width 1 /x\nfile a b c d e f g h\npages purple\n\
+             read 1 2\nread 1 2 3 4 inf width 1\nread a b c d e f g\npages purple\n\
+             file 1 2 3 4 5 width 1 /old.pdf\n\
              tab \ntab /ok.pdf\ntheme dark\nfuture thing\n",
         );
         let expected = State {
@@ -528,7 +660,10 @@ mod tests {
         store.remember("/100.pdf", STAMP, place(1));
         let files = &store.state.files;
         assert_eq!(files.len(), MAX_FILES);
-        assert_eq!((&*files[0].path, files[0].place.page), ("/100.pdf", 1));
+        assert_eq!(
+            (files[0].key, files[0].place.page),
+            (file_key("/100.pdf"), 1)
+        );
         assert!(store.find("/4.pdf").is_none() && store.find("/5.pdf").is_some());
         assert_eq!(State::parse(&store.state.format()).files, *files);
     }
@@ -588,13 +723,74 @@ mod tests {
 
         first.remember("/first.pdf", STAMP, place(4));
         first.finish();
-        let paths: Vec<_> = read(&dir.file())
-            .files
-            .into_iter()
-            .map(|f| f.path)
-            .collect();
+        let paths: Vec<_> = read(&dir.file()).files.into_iter().map(|f| f.key).collect();
         for path in ["/first.pdf", "/second.pdf", "/b.pdf"] {
-            assert!(paths.iter().any(|p| p == path), "{path} in {paths:?}");
+            assert!(paths.contains(&file_key(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn sha256_as_published() {
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let cases = [
+            (
+                &b""[..],
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ];
+        for (data, expected) in cases {
+            assert_eq!(hex(sha256(data)), expected);
+        }
+        let million = vec![b'a'; 1_000_000];
+        assert_eq!(
+            hex(sha256(&million)),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn read_files_are_not_named() {
+        let mut store = Store::off();
+        store.show_recent(false);
+        store.remember("/hemlig/rapport.pdf", STAMP, place(3));
+        let text = store.state.format();
+        assert!(
+            !text.contains("hemlig") && !text.contains("rapport"),
+            "{text}"
+        );
+        assert!(!text.contains(&STAMP.size.to_string()), "{text}");
+        let found = store.find("/hemlig/rapport.pdf").unwrap();
+        assert_eq!(found.version, file_version("/hemlig/rapport.pdf", STAMP));
+        let changed = FileStamp {
+            modified: STAMP.modified + 1,
+            ..STAMP
+        };
+        assert_ne!(found.version, file_version("/hemlig/rapport.pdf", changed));
+        assert_eq!(State::parse(&text).files, store.state.files);
+    }
+
+    #[test]
+    fn recent_files_can_be_turned_off() {
+        let mut store = Store::off();
+        for i in 0..MAX_RECENT + 3 {
+            store.remember(&format!("/{i}.pdf"), STAMP, place(1));
+        }
+        store.remember("/2.pdf", STAMP, place(2));
+        assert_eq!(store.state.recent.len(), MAX_RECENT);
+        assert_eq!(store.state.recent[0], "/2.pdf");
+        store.show_recent(false);
+        store.remember("/new.pdf", STAMP, place(1));
+        let state = State::parse(&store.state.format());
+        assert!(state.recent.is_empty() && !state.show_recent);
+        // The places are still known.
+        assert!(store.find("/new.pdf").is_some() && store.find("/2.pdf").is_some());
     }
 }

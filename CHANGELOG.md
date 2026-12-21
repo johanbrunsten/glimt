@@ -2,6 +2,18 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
+## [Unreleased]
+
+### Ändrat
+- Mellanslag och Page Down flyttar en hel skärmhöjd, inte 90 %.
+- Sidopanelen har en enda knapp. Sök nås via fliken i panelen eller Ctrl/Cmd+F.
+- Läsplatser sparas utan filnamn. De som sparats tidigare glöms en gång.
+- Listan över senaste filer kan stängas av under **Utseende**.
+- Windows-versionen levereras som zip-fil.
+
+### Rättat
+- Listan i sidopanelen hoppade upp när man klickade längst ner i den.
+
 ## [0.1.0] - 2026-12-20
 
 Första versionen för vardagsbruk.

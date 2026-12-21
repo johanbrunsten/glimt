@@ -42,6 +42,9 @@ pub const MODE_INVERTED: &str = "Inverterade";
 pub const MODE_SEPIA: &str = "Sepia";
 
 pub const RECENT: &str = "Senaste";
+pub const SHOW_RECENT: &str = "Visa senaste filer";
+pub const SHOW_RECENT_HINT: &str =
+    "Av: Glimt sparar inga filnamn utom de öppna flikarna. Läsplatsen sparas ändå, utan filnamn.";
 pub const RESTORE_TITLE: &str = "Glimt avslutades oväntat";
 pub const RESTORE_TEXT: &str =
     "Det hände strax efter att flikarna från förra gången öppnades, så de öppnas inte av sig själva.";

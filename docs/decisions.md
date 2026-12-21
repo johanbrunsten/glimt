@@ -349,3 +349,22 @@ Kallstarten räknas från `main` och med programmet i systemets filcache. Start 
 **Windows (2026-12-20):** användaren har provat CI-bygget på en riktig Windows-dator. Scroll, sökning och övrigt upplevs lika snabbt som på macOS. Det är en bedömning, inga värden är uppmätta. Fjärrskrivbord, datorer utan grafikkort och flera skärmar är inte bekräftade.
 
 **WARP i CI:** `--probe-gpu` fyller en bild på 1920 × 1080 på 5,7 ms. Ritningen förklarar alltså inte de 1–2 fps som D-014 beskriver. Orsaken är troligen hur fönstret visas, men det är inte fastställt.
+
+## D-023 Läsplatser utan filnamn (2026-12-21)
+
+**Önskemål:** det ska inte gå att läsa ut vilka filer användaren har öppnat ur `glimt.conf`.
+
+**Val**
+- Varje läsplats nycklas på de första 128 bitarna av en SHA-256 av sökvägen. En andra summa, av sökväg, storlek och ändringstid, avgör om platsen fortfarande gäller.
+- Storlek och tid sparas inte heller i klartext. De kunde annars peka ut en fil.
+- SHA-256 är skriven i `state.rs`, cirka 50 rader kontrollerade mot FIPS-exemplen, i stället för ett nytt beroende.
+- Bara de 8 senaste filerna (startvyn) och de öppna flikarna sparas som sökvägar. Den första listan kan stängas av.
+- Gamla `file`-rader läses inte, så tidigare sparade läsplatser glöms en gång.
+
+**Varför inte kryptering:** nyckeln måste ligga på samma dator och läsas utan lösenord, så den skyddar inte mot den som kan läsa filen. Systemets nyckelring skulle ge mer skydd men kräver plattformskod på båda system.
+
+**Begränsning:** den som misstänker en viss sökväg kan räkna ut summan och jämföra. Summan har inget salt, eftersom ett salt skulle ligga i samma fil.
+
+## D-024 Zip-fil för Windows (2026-12-21)
+
+Releasen innehåller `glimt-windows-x64.zip` med `glimt.exe` i stället för exe-filen, på användarens begäran. SmartScreen varnar ändå, eftersom Utforskaren för över märkningen av nedladdade filer till det som packas upp. Bara kodsignering tar bort varningen.

@@ -52,7 +52,8 @@ const THUMBNAIL: f32 = 150.0;
 const THUMBNAIL_ROW: f32 = THUMBNAIL + 30.0;
 const COLUMNS: usize = 2;
 
-/// All pages, two in a row. `follow` brings the page being read into view.
+/// All pages, two in a row. `follow` brings the page being read into view,
+/// if it is not in view already: one that was just clicked stays where it is.
 pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
     let Some(view) = &doc.view else { return };
     let (count, current) = (view.page_count(), view.current_page());
@@ -61,13 +62,16 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("thumbnails", doc.id))
         .auto_shrink(false);
-    if follow {
+    let shown_rows = ui.scope_id().with(("thumbnail rows", doc.id));
+    let row = current / COLUMNS;
+    if follow && !fully_shown(ui, shown_rows, row) {
         let middle = (ui.available_height() - THUMBNAIL_ROW) / 2.0;
-        let top = (current / COLUMNS) as f32 * THUMBNAIL_ROW;
+        let top = row as f32 * THUMBNAIL_ROW;
         area = area.vertical_scroll_offset((top - middle).max(0.0));
     }
     let mut clicked = None;
     area.show_rows(ui, THUMBNAIL_ROW, count.div_ceil(COLUMNS), |ui, rows| {
+        ui.data_mut(|d| d.insert_temp(shown_rows, rows.clone()));
         for row in rows {
             let size = vec2(ui.available_width(), THUMBNAIL_ROW);
             let (rect, _) = ui.allocate_exact_size(size, Sense::empty());
@@ -87,6 +91,13 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) {
     if let Some(page) = clicked {
         doc.go_to_page(page);
     }
+}
+
+/// Whether `row` was wholly in view the last time the list was drawn. The
+/// first and last rows drawn may be partly hidden.
+pub fn fully_shown(ui: &egui::Ui, shown_rows: egui::Id, row: usize) -> bool {
+    let rows: Option<std::ops::Range<usize>> = ui.data(|d| d.get_temp(shown_rows));
+    rows.is_some_and(|r| r.start < row && row + 1 < r.end)
 }
 
 #[allow(clippy::too_many_arguments)]

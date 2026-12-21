@@ -10,14 +10,14 @@ Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
 Under [Releases](../../releases):
 
-- **Windows 10/11 (x64):** `glimt-windows-x64.exe`, en enda fil som inte behöver installeras eller adminrättigheter.
+- **Windows 10/11 (x64):** `glimt-windows-x64.zip`. Packa upp och lägg `glimt.exe` där du vill ha den. Programmet är en enda fil som inte behöver installeras eller adminrättigheter.
 - **macOS 12+ (Apple Silicon):** `Glimt-macos-arm64.zip`. Packa upp och flytta `Glimt.app` dit du vill ha den. Intel-Macar stöds inte.
 
 ### Filerna är inte signerade
 
 Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet varnar första gången.
 
-- **Windows (SmartScreen):** klicka **Mer info**, sedan **Kör ändå**.
+- **Windows (SmartScreen):** klicka **Mer info**, sedan **Kör ändå**. Varningen visas även när programmet är uppackat ur zip-filen.
 - **macOS (Gatekeeper):** försök öppna appen en gång. Gå sedan till **Systeminställningar → Integritet och säkerhet** och klicka **Öppna ändå**. Du kan också ta bort karantänmarkeringen i Terminal:
   ```sh
   xattr -dr com.apple.quarantine /sökväg/till/Glimt.app
@@ -72,7 +72,9 @@ Inverterade sidor får mörkt papper och ljus text, men färgerna behåller sin 
 - JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor. Kommandon för att starta program och inbäddade filer körs inte heller.
 - Länkar ut ur dokumentet öppnas först när du har sett hela adressen och godkänt den. Bara `http`, `https` och `mailto` går att öppna, och då i systemets vanliga program.
 - Glimt skriver bara till en liten inställningsfil, `glimt.conf`. Den ligger i `~/Library/Application Support/Glimt` på macOS och i `%APPDATA%\Glimt` på Windows.
-- I filen finns utseende, fönstrets plats, öppna flikar och **sökvägarna till de 200 senast lästa filerna** med sida och zoom. Inget innehåll och inga lösenord sparas. Ta bort filen när Glimt är stängt för att glömma allt.
+- I filen finns utseende, fönstrets plats, de öppna flikarna och de 8 senaste filerna. Listan över senaste filer stängs av under **Utseende → Visa senaste filer**.
+- Sida och zoom sparas för de 200 senast lästa filerna, men utan filnamn. Varje fil känns igen på en kontrollsumma (SHA-256) av sökvägen. Den som redan misstänker en viss fil kan ändå räkna ut summan och se att filen finns med.
+- Inget innehåll och inga lösenord sparas. Ta bort filen när Glimt är stängt för att glömma allt.
 
 ## Mätvärden
 
