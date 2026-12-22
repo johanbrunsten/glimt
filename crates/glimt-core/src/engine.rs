@@ -293,6 +293,13 @@ pub trait PreparedPage: Send + Sync + 'static {
         cancel: &CancelToken,
     ) -> Result<RgbaImage, EngineError>;
 
+    /// Whether rendering at `scale` starts with unpacking a large picture
+    /// that all areas of the page then share. Areas rendered at the same
+    /// time would each unpack it, so one should go first.
+    fn shares_picture(&self, _scale: f32) -> bool {
+        false
+    }
+
     /// Extracts the text. The same page always gives the same text.
     fn text(&self) -> Result<PageText, EngineError>;
 

@@ -6,6 +6,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ### Ändrat
 - Programfilen är mindre: cirka 10 % på macOS och 5 % på Windows.
+- Skannade dokument med JPEG-bilder visas snabbare och drar mindre ström.
 
 ## [0.1.1] - 2026-12-21
 

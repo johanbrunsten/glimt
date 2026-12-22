@@ -390,3 +390,30 @@ Hastigheten på macOS (M1 Pro, `text-1000`, två körningar av varje) är oför�
 **Förkastat:** att ta bort MuPDF:s asiatiska teckentabeller (0,9 MB) eller CMYK-profilen (0,2 MB). Båda behövs för att vissa PDF-filer ska visas rätt.
 
 `scripts/smoke-clipboard.sh` kopierar och klistrar in mot systemet i båda riktningarna och körs i CI på båda plattformarna.
+
+## D-026 Skannade sidor packas upp en gång (2026-12-22)
+
+**Problem:** MuPDF packar upp en bild på nytt för varje ruta som ritas. En JPEG måste läsas från början oavsett vilken del som behövs, så en skannad A4-sida packades upp nio gånger.
+
+**Val**
+- Stora JPEG-bilder (1–40 MB uppackade) packas upp hela och ligger kvar i MuPDF:s cache för sidans övriga rutor. Det styrs med `fz_tune_image_decode`. Bilderna hittas när sidan tolkas.
+- En bild packas upp i taget. Övriga trådar tar förhandsbilder och andra sidor under tiden (`State::next_job`). En uppackning kan inte avbrytas, så en som ingen längre väntar på blockerar inte nästa.
+- Cachens tak (64 MB, D-012) räknar även de packade bilderna för sidor i minnet, och de går inte att kasta. Med 4 MB per sida kastades därför den uppackade bilden direkt. Taket höjs nu efter behov, till högst 128 MB.
+
+**Mätt** (M1 Pro, `--measure-scroll`, två konstgjorda JPEG-skanningar i 300 dpi med 20 sidor; två körningar av varje):
+
+| | Före | Efter |
+|---|---|---|
+| Hopp till skarp sida, 4 MB per sida | 233 ms | 150 ms |
+| Hopp till skarp sida, 1,7 MB per sida | 192 ms | 125 ms |
+| Tom sida vid snabb scroll | 7–15 % | 0–1 % |
+| Processortid för hela mätningen | 42–47 s | 14–17 s |
+| Minne, topp | 350–378 MB | 433–460 MB |
+
+Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler är oförändrade.
+
+**Förkastat**
+- Samma sak för förlustfria bilder (Flate): hoppen blev långsammare, 66 → 91 ms.
+- Två uppackningar samtidigt: jämnare när två sidor syns, men 506–518 MB minne.
+
+**Inte gjort:** JPEG 2000, JBIG2 och fax-komprimerade skanningar ritas som förut. Riktiga skanningar är inte mätta.
