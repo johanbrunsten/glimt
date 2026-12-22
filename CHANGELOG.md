@@ -2,7 +2,7 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-22
 
 ### Ändrat
 - Programfilen är mindre: cirka 10 % på macOS och 5 % på Windows.
