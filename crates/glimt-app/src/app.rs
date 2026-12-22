@@ -2901,7 +2901,9 @@ mod tests {
 
         h.app.remember(&ctx);
         let state = &h.app.store.state;
-        assert_eq!(state.tabs, [plain().to_str().unwrap()]);
+        // As it is written on this system.
+        let saved = std::path::absolute(plain()).unwrap();
+        assert_eq!(state.tabs, [saved.to_str().unwrap()]);
         assert!(state.active <= state.tabs.len());
         assert!(h.app.store.find("Årsrapport.pdf").is_none());
     }
