@@ -91,6 +91,31 @@ pub fn open(_: &Address) -> Result<(), String> {
     Err("not supported on this system".into())
 }
 
+/// Whether the user has asked the system for less motion.
+#[cfg(target_os = "macos")]
+pub fn reduced_motion() -> bool {
+    crate::macos_open::reduced_motion()
+}
+
+#[cfg(windows)]
+pub fn reduced_motion() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, size: u32, value: *mut i32, change: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut on = 1;
+    // SAFETY: this action writes one BOOL to `value`, which lives through
+    // the call.
+    let known = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on, 0) };
+    known != 0 && on == 0
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn reduced_motion() -> bool {
+    false
+}
+
 /// Whether no other Glimt of this user is running. macOS never starts a
 /// second one from the Finder; Windows starts one for each opened file.
 #[cfg(windows)]

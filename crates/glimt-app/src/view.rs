@@ -16,6 +16,8 @@ pub const GAP: f64 = 16.0;
 /// Space after the last page for the controls that float over the pages, so
 /// that they never hide its end: drawings have their title there.
 pub const ROOM: f64 = 56.0;
+/// The part of a screen that Space scrolls.
+const SCREEN_STEP: f64 = 0.9;
 pub const MIN_ZOOM: f64 = 0.1;
 pub const MAX_ZOOM: f64 = 32.0;
 
@@ -59,6 +61,48 @@ pub struct Place {
     pub fit: Fit,
     /// Only matters with [`Fit::Free`].
     pub zoom: f64,
+}
+
+/// All that scrolling and zooming change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position {
+    page: usize,
+    offset: f64,
+    pan: f64,
+    pub zoom: f64,
+    fit: Fit,
+}
+
+/// The way from one zoom to another, so that it can be shown.
+#[derive(Debug, Clone, Copy)]
+pub struct Motion {
+    pub end: Position,
+    from_zoom: f64,
+    /// How much of the way is done, from 0 to 1, and how fast it goes.
+    done: f64,
+    speed: f64,
+    /// The page to follow, and where it is at the start and at the end:
+    /// from the middle of the window and from its top edge.
+    page: usize,
+    from: (f64, f64),
+    to: (f64, f64),
+}
+
+impl Motion {
+    /// Higher is faster: 90 % of the way in 3.9 / this many seconds.
+    const STIFFNESS: f64 = 28.0;
+
+    /// Moves like a spring that does not swing: soft start, soft stop.
+    /// Returns whether there is any way left.
+    pub fn advance(&mut self, seconds: f64) -> bool {
+        let w = Self::STIFFNESS;
+        let left = self.done - 1.0;
+        let pull = self.speed + w * left;
+        let fade = (-w * seconds).exp();
+        self.done = 1.0 + (left + pull * seconds) * fade;
+        self.speed = (self.speed - w * pull * seconds) * fade;
+        (1.0 - self.done).abs() > 0.002
+    }
 }
 
 pub struct View {
@@ -221,6 +265,97 @@ impl View {
     fn clamp_pan(&mut self) {
         let most = self.max_x() / 2.0 / self.zoom;
         self.pan = self.pan.clamp(-most, most);
+    }
+
+    pub fn position(&self) -> Position {
+        Position {
+            page: self.page,
+            offset: self.offset,
+            pan: self.pan,
+            zoom: self.zoom,
+            fit: self.fit,
+        }
+    }
+
+    pub fn set_position(&mut self, to: Position) {
+        (self.page, self.offset, self.pan) = (to.page, to.offset, to.pan);
+        (self.zoom, self.fit) = (to.zoom, to.fit);
+    }
+
+    /// The way here from `start`. Goes back there.
+    /// `before` is the way it was on, which this one goes on from without a
+    /// jerk.
+    pub fn motion_from(&mut self, start: Position, before: Option<Motion>) -> Motion {
+        let end = self.position();
+        let page = self.current_page();
+        let to = (self.pan * self.zoom, self.place(page).y);
+        self.set_position(start);
+        let from = (self.pan * self.zoom, self.place(page).y);
+        // The same change of the zoom per second, as part of the new way.
+        let way = (end.zoom / start.zoom).ln();
+        let speed = before.map_or(0.0, |b| b.speed * (b.end.zoom / b.from_zoom).ln());
+        let speed = if way.abs() > 1e-3 { speed / way } else { 0.0 };
+        Motion {
+            end,
+            from_zoom: start.zoom,
+            done: 0.0,
+            speed: speed.clamp(-Motion::STIFFNESS, Motion::STIFFNESS),
+            page,
+            from,
+            to,
+        }
+    }
+
+    /// Shows how far the motion has come.
+    pub fn move_along(&mut self, motion: &Motion) {
+        let part = motion.done;
+        let (from, to) = (motion.from_zoom, motion.end.zoom);
+        self.zoom = from * (to / from).powf(part);
+        self.fit = motion.end.fit;
+        // In step with the zoom, one point of the page stands still.
+        let part = if (to - from).abs() > from * 1e-6 {
+            (self.zoom - from) / (to - from)
+        } else {
+            part
+        };
+        let between = |a: f64, b: f64| a + (b - a) * part;
+        self.pan = between(motion.from.0, motion.to.0) / self.zoom;
+        let slack = (f64::from(self.viewport.y) - self.total_height()).max(0.0);
+        let top = between(motion.from.1, motion.to.1);
+        self.scroll_to(self.top(motion.page) + slack / 2.0 - top);
+    }
+
+    /// How far Space goes from `y`: with whole pages to the same place on the
+    /// next one, else a little less than a screen, so that the last lines
+    /// are still there.
+    pub fn screen_step(&self, y: f64, down: bool) -> f64 {
+        if self.fit != Fit::Page {
+            return f64::from(self.viewport.y) * SCREEN_STEP;
+        }
+        let page = self.page_at(y.max(0.0) + 0.5);
+        let page = if down { page } else { page.saturating_sub(1) };
+        f64::from(self.sizes[page].height) * self.zoom + GAP
+    }
+
+    /// Where the top edge is after [`Self::go_to_page`].
+    fn page_start(&self, page: usize) -> f64 {
+        (self.top(page) - GAP).clamp(0.0, self.max_y())
+    }
+
+    /// The distance to the start of the next or previous page, when already
+    /// on the way `ahead`.
+    pub fn page_step(&self, ahead: f64, down: bool) -> f64 {
+        let page = if ahead == 0.0 {
+            self.current_page()
+        } else {
+            self.page_at(self.y() + ahead + 0.5)
+        };
+        let page = if down {
+            (page + 1).min(self.sizes.len() - 1)
+        } else {
+            page.saturating_sub(1)
+        };
+        self.page_start(page) - self.y()
     }
 
     pub fn reading_place(&self) -> Place {

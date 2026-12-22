@@ -136,6 +136,15 @@ pub fn open_url(address: &str) -> Result<(), String> {
     }
 }
 
+/// Whether "Reduce motion" is on in the system settings.
+pub fn reduced_motion() -> bool {
+    // SAFETY: standard AppKit selectors with correct signatures.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![workspace, accessibilityDisplayShouldReduceMotion]
+    }
+}
+
 /// Commands chosen in the menu bar, as tags.
 static CHOSEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Which are possible and which are chosen, for `validateMenuItem:`.

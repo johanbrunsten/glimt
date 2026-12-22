@@ -46,7 +46,7 @@ Visas även i Glimt med **F1** eller **Hjälp → Kortkommandon**.
 | Sök / stäng sökningen | Cmd+F / Esc | Ctrl+F / Esc |
 | Nästa / föregående träff | Enter / Skift+Enter, Cmd+G / Cmd+Skift+G | Enter / Skift+Enter, F3 / Skift+F3 |
 | Gå till sida | Cmd+Option+G | Ctrl+G |
-| En skärm ner / upp | Mellanslag, Page Down / Skift+mellanslag, Page Up | samma |
+| En sida (Anpassa sida) eller 90 % av fönstret ner / upp | Mellanslag, Page Down / Skift+mellanslag, Page Up | samma |
 | Första / sista sidan | Home / End | samma |
 
 ## Så matchar sökningen

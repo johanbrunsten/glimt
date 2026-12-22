@@ -63,6 +63,7 @@ pub struct ScrollTest {
     blank: usize,
     blurry: usize,
     start_zoom: f64,
+    steps: usize,
     jumps: Vec<f64>,
     jumped: Option<Instant>,
     seed: usize,
@@ -86,6 +87,18 @@ impl ScrollTest {
         let dt = self.last.replace(now).map_or(0.0, |l| ms(now - l));
         self.peak_textures = self.peak_textures.max(doc.texture_bytes());
         let quality = doc.quality;
+        if self.phase == SCROLLS.len() + 1 {
+            // As with the buttons: four quick steps in, a rest, and out.
+            let t = (now - started).as_secs_f64();
+            if self.steps <= (t / 0.15) as usize {
+                match self.steps % 16 {
+                    0..4 => doc.zoom_step(true),
+                    8..12 => doc.zoom_step(false),
+                    _ => {}
+                }
+                self.steps += 1;
+            }
+        }
         let Some(view) = &mut doc.view else {
             return true;
         };
@@ -116,6 +129,11 @@ impl ScrollTest {
             if t >= ZOOM_SECONDS {
                 view.zoom_at(self.start_zoom, view.viewport() / 2.0);
                 self.report("zoom");
+            }
+        } else if self.phase == SCROLLS.len() + 1 {
+            if t >= ZOOM_SECONDS {
+                view.zoom_at(self.start_zoom, view.viewport() / 2.0);
+                self.report("zoom_steps");
             }
         } else {
             let pages = view.page_count();

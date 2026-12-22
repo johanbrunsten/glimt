@@ -9,7 +9,7 @@ use crate::state::{file_version, Fingerprint};
 use crate::strings;
 use crate::texts::Texts;
 use crate::tiles::{self, TileCache};
-use crate::view::{Fit, Place, Placed, View, ACTUAL_SIZE};
+use crate::view::{Fit, Motion, Place, Placed, View, ACTUAL_SIZE};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Shape,
     Stroke, Vec2,
@@ -22,6 +22,24 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// The keys that scroll.
+const MOVING: [Key; 9] = [
+    Key::Space,
+    Key::PageUp,
+    Key::PageDown,
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::ArrowLeft,
+    Key::ArrowRight,
+    Key::Home,
+    Key::End,
+];
+
+/// Whether to show changes step by step. Not if the system says otherwise.
+pub fn animated(ctx: &egui::Context) -> bool {
+    ctx.global_style().animation_time > 0.0
+}
 
 /// How long the zoom must be stable before pages are rendered for it.
 /// Meanwhile the existing tiles are stretched.
@@ -141,6 +159,10 @@ pub struct Document {
     pending: Option<(f32, Instant)>,
     /// Distance left to scroll smoothly.
     glide: f64,
+    /// A zoom on its way.
+    motion: Option<Motion>,
+    /// All of the window was sharp at `scale`.
+    covered: bool,
     /// +1.0 when last scrolled down, -1.0 when up.
     direction: f64,
     last_y: f64,
@@ -210,6 +232,8 @@ impl Document {
             old_scale: None,
             pending: None,
             glide: 0.0,
+            motion: None,
+            covered: false,
             direction: 1.0,
             last_y: 0.0,
             thumbs: Vec::new(),
@@ -349,7 +373,50 @@ impl Document {
         self.pictures.get(&page).map_or(&[], Vec::as_slice)
     }
 
+    /// Ends a zoom that is on its way.
+    fn settle(&mut self) {
+        if let (Some(motion), Some(view)) = (self.motion.take(), &mut self.view) {
+            view.set_position(motion.end);
+        }
+    }
+
+    /// Changes the zoom, to be shown step by step.
+    fn glide_zoom(&mut self, change: impl FnOnce(&mut View)) {
+        self.resume = None;
+        let Some(view) = &mut self.view else { return };
+        let shown = view.position();
+        // The next step counts from where the last one ends.
+        let before = self.motion.take();
+        if let Some(motion) = &before {
+            view.set_position(motion.end);
+        }
+        change(view);
+        if view.position() != shown {
+            self.motion = Some(view.motion_from(shown, before));
+            // What is sharp now fills in on the way.
+            if self.covered {
+                self.old_scale = self.scale;
+            }
+        }
+    }
+
+    /// Scrolls to the next or previous page.
+    pub fn turn_page(&mut self, down: bool) {
+        self.settle();
+        self.resume = None;
+        if let Some(view) = &self.view {
+            self.glide = view.page_step(self.glide, down);
+        }
+    }
+
+    /// The zoom, or the one it is on its way to.
+    pub fn zoom(&self) -> Option<f64> {
+        let view = self.view.as_ref()?;
+        Some(self.motion.map_or(view.zoom(), |m| m.end.zoom))
+    }
+
     pub fn go_to_page(&mut self, page: usize) {
+        self.settle();
         self.glide = 0.0;
         self.resume = None;
         if let Some(view) = &mut self.view {
@@ -358,10 +425,7 @@ impl Document {
     }
 
     pub fn set_fit(&mut self, fit: Fit) {
-        self.resume = None;
-        if let Some(view) = &mut self.view {
-            view.set_fit(fit);
-        }
+        self.glide_zoom(|view| view.set_fit(fit));
     }
 
     /// Opens the search panel, or moves the keyboard back to it.
@@ -389,11 +453,14 @@ impl Document {
 
     /// Goes to the chosen match when its place is known.
     fn reveal_match(&mut self) {
-        let (Some(view), Some((page, quads))) =
-            (&mut self.view, self.search.take_reveal(&self.texts))
-        else {
+        if self.view.is_none() {
+            return;
+        }
+        let Some((page, quads)) = self.search.take_reveal(&self.texts) else {
             return;
         };
+        self.settle();
+        let Some(view) = &mut self.view else { return };
         self.glide = 0.0;
         self.resume = None;
         let all = quads
@@ -410,6 +477,7 @@ impl Document {
         match target {
             Target::Page { page, y: None } => self.go_to_page(page),
             Target::Page { page, y: Some(y) } => {
+                self.settle();
                 self.glide = 0.0;
                 self.resume = None;
                 if let Some(view) = &mut self.view {
@@ -632,6 +700,7 @@ impl Document {
     /// Gives back memory and stops rendering while another tab is shown.
     /// Reading the text goes on.
     pub fn suspend(&mut self) {
+        self.settle();
         let Some(view) = &self.view else { return };
         // Something to show at once when the reader comes back: a preview of
         // each page on screen, or its tiles if there is no preview yet.
@@ -660,16 +729,11 @@ impl Document {
 
     /// Zooms around the middle of the window.
     pub fn zoom_to(&mut self, zoom: f64) {
-        self.resume = None;
-        if let Some(view) = &mut self.view {
-            view.zoom_at(zoom, view.viewport() / 2.0);
-        }
+        self.glide_zoom(|view| view.zoom_at(zoom, view.viewport() / 2.0));
     }
 
     pub fn zoom_step(&mut self, larger: bool) {
-        if let Some(zoom) = self.view.as_ref().map(|v| v.step(larger)) {
-            self.zoom_to(zoom);
-        }
+        self.glide_zoom(|view| view.zoom_at(view.step(larger), view.viewport() / 2.0));
     }
 
     pub fn zoom_to_actual_size(&mut self) {
@@ -681,8 +745,9 @@ impl Document {
         if keys {
             self.point(ui, area);
         }
-        let Some(view) = &mut self.view else { return };
-        let before = view.y();
+        if self.view.is_none() {
+            return;
+        }
         let (hover, scroll, zoom, dt) = ui.input(|i| {
             (
                 i.pointer.hover_pos().filter(|p| area.contains(*p)),
@@ -691,6 +756,13 @@ impl Document {
                 f64::from(i.stable_dt).min(0.1),
             )
         });
+        let turned = hover.is_some() && (zoom != 1.0 || scroll != Vec2::ZERO);
+        let pressed = ui.input(|i| MOVING.iter().any(|key| i.key_pressed(*key)));
+        if keys && (turned || (pressed && !ui.ctx().egui_wants_keyboard_input())) {
+            self.settle();
+        }
+        let Some(view) = &mut self.view else { return };
+        let before = view.y();
         if let Some(pointer) = hover.filter(|_| keys) {
             if zoom != 1.0 {
                 view.zoom_at(view.zoom() * f64::from(zoom), pointer - area.min);
@@ -703,15 +775,14 @@ impl Document {
         }
 
         if keys && !ui.ctx().egui_wants_keyboard_input() {
-            let screen = f64::from(area.height());
             let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
             let none = Modifiers::NONE;
             let mut glide = 0.0;
             if pressed(Modifiers::SHIFT, Key::Space) || pressed(none, Key::PageUp) {
-                glide -= screen;
+                glide -= view.screen_step(view.y() + self.glide.min(0.0), false);
             }
             if pressed(none, Key::Space) || pressed(none, Key::PageDown) {
-                glide += screen;
+                glide += view.screen_step(view.y() + self.glide.max(0.0), true);
             }
             if pressed(none, Key::ArrowUp) {
                 glide -= ARROW_STEP;
@@ -744,7 +815,7 @@ impl Document {
         if self.glide != 0.0 {
             // Covers 95 % of the distance in about 150 ms.
             let step = self.glide * (1.0 - (-20.0 * dt).exp());
-            let step = if self.glide.abs() < 0.5 {
+            let step = if self.glide.abs() < 0.5 || !animated(ui.ctx()) {
                 self.glide
             } else {
                 step
@@ -757,10 +828,12 @@ impl Document {
         self.thumbs.clear();
         let thumbs = &mut self.thumbs;
         if let Some(y) = scrollbar(ui, area, true, view.y(), view.max_y(), thumbs) {
+            self.motion = None;
             self.glide = 0.0;
             view.scroll_to(y);
         }
         if let Some(x) = scrollbar(ui, area, false, view.x(), view.max_x(), thumbs) {
+            self.motion = None;
             view.scroll_to_x(x);
         }
         if view.y() != before {
@@ -770,8 +843,25 @@ impl Document {
 
     /// Lays out for `area` and asks the worker for what is missing.
     pub fn update(&mut self, ctx: &egui::Context, area: Rect) {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.viewport() != area.size())
+        {
+            self.settle();
+        }
         let Some(view) = &mut self.view else { return };
         view.resize(area.size());
+        if let Some(motion) = &mut self.motion {
+            let dt = ctx.input(|i| f64::from(i.stable_dt)).min(1.0 / 30.0);
+            if motion.advance(dt) && animated(ctx) {
+                view.move_along(motion);
+                ctx.request_repaint();
+            } else {
+                view.set_position(motion.end);
+                self.motion = None;
+            }
+        }
         if std::mem::take(&mut self.suspended) {
             self.worker.set_background(false);
         }
@@ -785,7 +875,9 @@ impl Document {
         }
 
         let ppp = f64::from(ctx.pixels_per_point());
-        let exact = (view.zoom() * ppp) as f32;
+        // Sharp pages are made for where a zoom ends, not for the way there.
+        let zoom = self.motion.map_or(view.zoom(), |m| m.end.zoom);
+        let exact = (zoom * ppp) as f32;
         match (self.scale, self.pending) {
             (Some(scale), _) if scale == exact => self.pending = None,
             (None, _) => self.scale = Some(exact),
@@ -793,7 +885,13 @@ impl Document {
                 match ZOOM_DEBOUNCE.checked_sub(since.elapsed()) {
                     Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
                     _ => {
-                        self.old_scale = self.scale.replace(exact);
+                        // What fills in must cover the window: not a scale
+                        // that was left before it was done.
+                        let last = self.scale.replace(exact);
+                        if self.covered || self.old_scale.is_none() {
+                            self.old_scale = last;
+                        }
+                        self.covered = false;
                         self.pending = None;
                     }
                 }
@@ -864,6 +962,7 @@ impl Document {
             }
             blank |= !has_preview && !complete;
         }
+        self.covered = sharp.is_empty() && !blank;
         self.quality = if blank {
             Quality::Blank
         } else if !steady || !sharp.is_empty() {
@@ -941,7 +1040,9 @@ impl Document {
         };
         let ppp = f64::from(ui.ctx().pixels_per_point());
         let painter = ui.painter_at(area);
-        let steady = self.pending.is_none();
+        // Texels meet pixels only where a zoom has come to rest.
+        let resting = self.motion.is_none();
+        let steady = self.pending.is_none() && resting;
         let texture = |job: &RenderJob| self.cache.texture(job).filter(|t| look.has(*t));
         let edge = if ui.visuals().dark_mode {
             ui.visuals().widgets.noninteractive.bg_stroke.color
@@ -952,7 +1053,7 @@ impl Document {
         for page in view.visible() {
             let size = view.size(page);
             let placed = view.place(page);
-            let frame = page_frame(area, placed, ppp);
+            let frame = page_frame(area, placed, resting.then_some(ppp));
             painter.rect_filled(frame.expand(1.0), 0.0, edge);
             painter.rect_filled(frame, 0.0, look.paper());
             if self.failed.contains(&page) {
@@ -982,9 +1083,18 @@ impl Document {
             if !complete {
                 let preview = tiles::preview(page, size);
                 layers.push((preview.area, preview));
+            }
+            // On the way the old tiles stay on top, and all the new ones show
+            // at once at the end. Otherwise the text would flicker.
+            if !resting {
+                layers.extend(layer(scale));
+            }
+            if !complete {
                 layers.extend(self.old_scale.into_iter().flat_map(&layer));
             }
-            layers.extend(layer(scale));
+            if resting {
+                layers.extend(layer(scale));
+            }
             let mut tiles = Vec::new();
             for (whole, job) in layers {
                 if let Some(texture) = texture(&job) {
@@ -1044,9 +1154,10 @@ impl Document {
     }
 }
 
-/// The page's rectangle on screen, starting on a whole physical pixel.
-fn page_frame(area: Rect, p: Placed, ppp: f64) -> Rect {
-    let snap = |v: f64| ((v * ppp).round() / ppp) as f32;
+/// The page's rectangle on screen. Starts on a whole physical pixel, given
+/// their number per point: not while it moves, which would make it shake.
+fn page_frame(area: Rect, p: Placed, ppp: Option<f64>) -> Rect {
+    let snap = |v: f64| ppp.map_or(v, |ppp| (v * ppp).round() / ppp) as f32;
     let min = pos2(
         snap(f64::from(area.min.x) + p.x),
         snap(f64::from(area.min.y) + p.y),
@@ -1180,7 +1291,7 @@ mod tests {
             width: 768.0,
             height: 1086.8,
         };
-        let frame = page_frame(area, placed, ppp);
+        let frame = page_frame(area, placed, Some(ppp));
         let scale = (768.0 / 595.0 * ppp) as f32;
         let whole = PageSize::A4.pixels(scale);
         let mut right = None;

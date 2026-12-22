@@ -134,6 +134,10 @@ pub struct GlimtApp {
     panel: Option<Panel>,
     /// What the panel showed before the search.
     before_search: Option<Panel>,
+    /// What the side panel shows while it goes away.
+    last_panel: Panel,
+    /// The right edge of the side panel, once it is all there.
+    panel_edge: Option<f32>,
     /// The page last followed in the thumbnails, and of which document.
     followed: Option<(u64, usize)>,
     leaving: Option<Leaving>,
@@ -174,6 +178,10 @@ impl GlimtApp {
             _ => {}
         }
         cc.egui_ctx.set_theme(store.state.theme);
+        if external::reduced_motion() {
+            cc.egui_ctx
+                .all_styles_mut(|style| style.animation_time = 0.0);
+        }
         // Cmd/Ctrl and +/- zoom the document, not the interface.
         cc.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
@@ -204,6 +212,8 @@ impl GlimtApp {
             panel: store.state.panel,
             store,
             before_search: None,
+            last_panel: Panel::Pages,
+            panel_edge: None,
             followed: None,
             leaving: None,
             help: opts.smoke_panel.as_deref() == Some("help"),
@@ -805,7 +815,24 @@ impl GlimtApp {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(shown) = self.panel else { return };
+        self.panel_edge = None;
+        if let Some(panel) = self.panel {
+            self.last_panel = panel;
+        }
+        // While it goes away it shows what it did.
+        let shown = self.last_panel;
+        let time = ui.style().animation_time * 2.0;
+        let id = egui::Id::unique("side panel open");
+        let part = ui
+            .ctx()
+            .animate_bool_with_time(id, self.panel.is_some(), time);
+        if part == 0.0 {
+            return;
+        }
+        // Slow at both ends, and the same way back if it turns around.
+        let part = part * part * (3.0 - 2.0 * part);
+        let chosen = self.store.state.panel_width.unwrap_or(panel::WIDTH);
+        let width = panel::allowed_width(chosen, ui.available_width());
         let at = self.tabs.current().and_then(|doc| {
             let view = doc.view.as_ref()?;
             Some((doc.id, view.current_page()))
@@ -818,36 +845,66 @@ impl GlimtApp {
             top: 12,
             bottom: 0,
         };
-        let choice = egui::Panel::left("side")
-            .exact_size(shown.width())
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(fill).inner_margin(margin))
-            .show(ui, |ui| {
-                let choice = panel::header(ui, shown);
-                // The first document gets its place before it is ready.
-                let Some(doc) = self.tabs.current_mut() else {
-                    return choice;
-                };
-                match shown {
-                    Panel::Pages => {
-                        if panel::pages(ui, doc, &self.look, follow) {
-                            // The list stays where it is.
-                            self.followed = doc.view.as_ref().map(|v| (doc.id, v.current_page()));
-                        }
-                    }
-                    Panel::Outline => panel::outline(ui, doc),
-                    Panel::Search => {
-                        let pages = doc.page_count();
-                        if let Some(action) = doc.search.panel(ui, pages) {
-                            doc.search_action(action);
-                        }
+        let whole = ui.available_rect_before_wrap();
+        let slot = egui::Rect::from_min_size(whole.min, egui::vec2(width * part, whole.height()));
+        ui.allocate_rect(slot, Sense::empty());
+        ui.painter().rect_filled(slot, 0.0, fill);
+        // It slides in from the edge, and is as wide all the time.
+        let area = egui::Rect::from_min_max(egui::pos2(slot.max.x - width, slot.min.y), slot.max);
+        if part == 1.0 {
+            self.panel_edge = Some(slot.max.x);
+        }
+        let inside = egui::UiBuilder::new()
+            .id_salt("side")
+            .max_rect(area - margin)
+            .layout(Layout::top_down(Align::Min));
+        // A child of its own: it takes no more room than the slot.
+        let mut child = ui.new_child(inside);
+        let ui = &mut child;
+        ui.shrink_clip_rect(slot);
+        let choice = panel::header(ui, shown);
+        // The first document gets its place before it is ready.
+        if let Some(doc) = self.tabs.current_mut() {
+            match shown {
+                Panel::Pages => {
+                    if panel::pages(ui, doc, &self.look, follow) {
+                        // The list stays where it is.
+                        self.followed = doc.view.as_ref().map(|v| (doc.id, v.current_page()));
                     }
                 }
-                choice
-            })
-            .inner;
-        if choice.is_some() {
+                Panel::Outline => panel::outline(ui, doc),
+                Panel::Search => {
+                    let pages = doc.page_count();
+                    if let Some(action) = doc.search.panel(ui, pages) {
+                        doc.search_action(action);
+                    }
+                }
+            }
+        }
+        if choice.is_some() && self.panel.is_some() {
             self.set_panel(choice);
+        }
+    }
+
+    /// The edge of the side panel, which can be dragged. A double click
+    /// gives it its usual width back.
+    fn panel_handle(&mut self, ui: &mut egui::Ui) {
+        const GRIP: f32 = 4.0;
+        let Some(x) = self.panel_edge else { return };
+        let window = ui.max_rect();
+        let grip = egui::Rect::from_x_y_ranges(x - GRIP..=x + GRIP, window.y_range());
+        let id = egui::Id::unique("side panel edge");
+        let edge = ui.interact(grip, id, Sense::click_and_drag());
+        if edge.hovered() || edge.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            let stroke = Stroke::new(2.0, theme::accent(ui.visuals()));
+            ui.painter().vline(x, window.y_range(), stroke);
+        }
+        if edge.double_clicked() {
+            self.store.state.panel_width = None;
+        } else if let Some(at) = edge.interact_pointer_pos().filter(|_| edge.dragged()) {
+            let width = panel::allowed_width(at.x - window.min.x, window.width());
+            self.store.state.panel_width = Some(width.round());
         }
     }
 
@@ -862,11 +919,13 @@ impl GlimtApp {
         let mut area = ui.max_rect();
         let visuals = ui.visuals();
         let line = visuals.widgets.noninteractive.bg_stroke;
-        let mut corners = egui::CornerRadius::ZERO;
-        if self.panel.is_some() {
-            area.min.y += SHEET_TOP;
-            corners.nw = SHEET_CORNER;
-        }
+        // The same with and without the side panel, so that the tabs only
+        // move sideways.
+        area.min.y += SHEET_TOP;
+        let corners = egui::CornerRadius {
+            nw: SHEET_CORNER,
+            ..egui::CornerRadius::ZERO
+        };
         let painter = ui.painter();
         painter.rect(
             area,
@@ -894,11 +953,11 @@ impl GlimtApp {
 
     /// Page number, fit and zoom, over the lower corners of the pages.
     fn floating(&mut self, ui: &mut egui::Ui, area: egui::Rect, status: Status) -> Option<Command> {
-        let view = self.tabs.current()?.view.as_ref()?;
-        let (page, count, zoom) = (view.current_page(), view.page_count(), view.zoom());
+        let doc = self.tabs.current()?;
+        let (view, zoom) = (doc.view.as_ref()?, doc.zoom()?);
+        let (page, count) = (view.current_page(), view.page_count());
         let mut chosen = None;
         const PAD: f32 = 4.0;
-        const FIELD: f32 = 40.0;
         const PERCENT: f32 = 58.0;
         let height = icons::BUTTON + 2.0 * PAD;
 
@@ -907,7 +966,14 @@ impl GlimtApp {
             FontId::proportional(13.0),
             ui.visuals().weak_text_color(),
         );
-        let width = 2.0 * icons::BUTTON + FIELD + of.size().x + 12.0 + 2.0 * PAD;
+        // Wide enough for the last page number and the margins in the field.
+        let digits = ui.painter().layout_no_wrap(
+            "8".repeat(count.to_string().len()),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::PLACEHOLDER,
+        );
+        let field = (digits.size().x + 24.0).max(40.0);
+        let width = 2.0 * icons::BUTTON + field + of.size().x + 12.0 + 2.0 * PAD;
         let corner = area.left_bottom() + egui::vec2(FLOAT, -FLOAT - height);
         let left = egui::Rect::from_min_size(corner, egui::vec2(width, height));
         let mut go = None;
@@ -916,9 +982,9 @@ impl GlimtApp {
                 .on_hover_text(strings::PREVIOUS_PAGE)
                 .clicked()
             {
-                go = Some(page - 1);
+                go = Some(false);
             }
-            self.page_field(ui, FIELD);
+            self.page_field(ui, field);
             ui.add_space(4.0);
             ui.label(of);
             ui.add_space(8.0);
@@ -927,11 +993,12 @@ impl GlimtApp {
                 .on_hover_text(strings::NEXT_PAGE)
                 .clicked()
             {
-                go = Some(page + 1);
+                go = Some(true);
             }
         });
-        if let (Some(page), Some(doc)) = (go, self.tabs.current_mut()) {
-            doc.go_to_page(page);
+        if let (Some(down), Some(doc)) = (go, self.tabs.current_mut()) {
+            doc.turn_page(down);
+            ui.ctx().request_repaint();
         }
 
         // In a narrow window the menus and shortcuts remain for the fits.
@@ -995,7 +1062,7 @@ impl GlimtApp {
             .add(
                 egui::TextEdit::singleline(&mut text)
                     .id(id)
-                    .desired_width(width - 8.0)
+                    .desired_width(width)
                     .align(egui::Align2::CENTER_CENTER),
             )
             .on_hover_text(strings::with_shortcut(strings::PAGE_HINT, &shortcut));
@@ -1481,11 +1548,25 @@ impl eframe::App for GlimtApp {
         let command = if self.tabs.len() == 0 && self.opening.is_none() {
             central.show(ui, |ui| self.start(ui)).inner
         } else {
-            self.side_panel(ui);
-            // No margin: pages go to the edge and bring their own.
-            central
-                .show(ui, |ui| self.sheet(ui, frame, modal_open, status))
-                .inner
+            let window = ui.available_rect_before_wrap();
+            let command = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(window)
+                        .layout(Layout::left_to_right(Align::Min)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        self.side_panel(ui);
+                        // No margin: pages go to the edge and bring their own.
+                        central
+                            .show(ui, |ui| self.sheet(ui, frame, modal_open, status))
+                            .inner
+                    },
+                )
+                .inner;
+            let above = egui::UiBuilder::new().max_rect(window);
+            ui.scope_builder(above, |ui| self.panel_handle(ui));
+            command
         };
         if let Some(command) = chosen.or(command) {
             self.run(command, &ctx, frame);
@@ -1823,6 +1904,10 @@ mod tests {
         app: GlimtApp,
         /// Physical pixels per point and window size, as the OS reports them.
         size: egui::Vec2,
+        /// Where pictures were drawn in the last frame.
+        images: Vec<egui::Rect>,
+        /// Texts of the last frame, where they are and what shows of them.
+        texts: Vec<(String, egui::Rect, egui::Rect)>,
         /// Last: dropped after the app.
         _finish: Finish,
     }
@@ -1864,11 +1949,15 @@ mod tests {
             // The same places to click on both systems. The menu bar has a
             // test of its own.
             app.menu_in_window = false;
+            // What a test does shows at once.
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
             Self {
                 ctx,
                 frame: eframe::Frame::_new_kittest(),
                 app,
                 size: egui::vec2(800.0, 600.0),
+                images: Vec::new(),
+                texts: Vec::new(),
                 _finish: Finish,
             }
         }
@@ -1882,6 +1971,23 @@ mod tests {
             edit(&mut input);
             let (app, frame) = (&mut self.app, &mut self.frame);
             let mut output = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+            let images = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            });
+            self.images = images.collect();
+            let texts = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                    s.clip_rect,
+                )),
+                _ => None,
+            });
+            self.texts = texts.collect();
             // Nothing is drawn; egui insists that texture uploads are handled.
             output.textures_delta.clear();
         }
@@ -2645,14 +2751,14 @@ mod tests {
     }
 
     #[test]
-    fn space_moves_one_whole_screen() {
+    fn space_leaves_some_of_the_last_screen() {
         let file = Pages::new("space", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
         h.until_sharp();
         h.key(Key::Space);
         h.until("scrolled", |a| {
             let view = a.tabs.current().and_then(|d| d.view.as_ref());
-            view.is_some_and(|v| (v.y() - f64::from(v.viewport().y)).abs() < 0.5)
+            view.is_some_and(|v| (v.y() - 0.9 * f64::from(v.viewport().y)).abs() < 0.5)
         });
         h.shortcut(Modifiers::SHIFT, Key::Space);
         h.until("back", |a| {
@@ -2790,10 +2896,10 @@ mod tests {
         assert_eq!(h.app.panel, Some(Panel::Search));
         // The button that closes it is the first in the bar.
         let bar = |left: f32, top: f32| egui::pos2(left + FLOAT + 16.0, top + BAR / 2.0);
-        h.click(bar(Panel::Search.width(), SHEET_TOP));
+        h.click(bar(panel::WIDTH, SHEET_TOP));
         assert_eq!(h.app.panel, None);
         assert!(!h.doc().search.open);
-        h.click(bar(0.0, 0.0));
+        h.click(bar(0.0, SHEET_TOP));
         assert_eq!(h.app.panel, Some(Panel::Pages));
     }
 
@@ -2838,12 +2944,14 @@ mod tests {
         let mut x = FLOAT + 90.0;
         while h.view().current_page() == 0 && x < 220.0 {
             h.click(egui::pos2(x, y));
+            h.step(|_| {});
             x += 10.0;
         }
         assert_eq!(h.view().current_page(), 1);
         // Clicks there never reach the page.
         assert!(h.doc().selection.is_none());
         h.click(egui::pos2(FLOAT + 20.0, y));
+        h.step(|_| {});
         assert_eq!(h.view().current_page(), 0);
 
         // The end of the last page can be scrolled clear of the controls.
@@ -2926,6 +3034,216 @@ mod tests {
             let error = h.app.error.as_ref().unwrap();
             assert_eq!(error.message, message);
             assert_eq!(error.title, strings::open_failed_title("bild.gif"));
+        }
+    }
+
+    #[test]
+    fn space_moves_exactly_one_page_with_whole_pages() {
+        let file = Pages::new("pagewise", 9);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.command(Command::FitPage);
+        let start = h.view().place(0).y;
+        for page in 1..9 {
+            h.key(Key::Space);
+            assert!((h.view().place(page).y - start).abs() < 0.01, "page {page}");
+        }
+        for page in (0..8).rev() {
+            h.shortcut(Modifiers::SHIFT, Key::Space);
+            assert!((h.view().place(page).y - start).abs() < 0.01, "page {page}");
+        }
+        // Also from within a page, and two at a time.
+        h.key(Key::ArrowDown);
+        let inside = h.view().place(0).y;
+        assert!(inside < start);
+        for _ in 0..2 {
+            h.key(Key::Space);
+        }
+        assert!((h.view().place(2).y - inside).abs() < 0.01);
+    }
+
+    /// Lets everything that moves come to rest.
+    fn rest(h: &mut Harness) {
+        for _ in 0..60 {
+            h.step(|_| {});
+        }
+    }
+
+    #[test]
+    fn zoom_is_shown_on_its_way_and_ends_where_it_should() {
+        let file = Pages::new("motion", 20);
+        let mut still = Harness::new(vec![file.0.clone()]);
+        let mut moving = Harness::new(vec![file.0.clone()]);
+        for h in [&mut still, &mut moving] {
+            h.until_sharp();
+        }
+        moving
+            .ctx
+            .all_styles_mut(|style| style.animation_time = 0.1);
+        for command in [
+            Command::ZoomIn,
+            Command::ZoomIn,
+            Command::FitPage,
+            Command::ActualSize,
+            Command::ZoomOut,
+            Command::FitWidth,
+        ] {
+            still.command(command);
+            let before = moving.view().zoom();
+            moving.command(command);
+            let first = moving.view().zoom();
+            let end = still.view().zoom();
+            let (low, high) = (before.min(end), before.max(end));
+            assert!(low < first && first < high, "{command:?}: {first}");
+            rest(&mut moving);
+            assert_eq!(
+                moving.view().position(),
+                still.view().position(),
+                "{command:?}"
+            );
+        }
+        // Two at once count as two, and scrolling ends the way there.
+        for h in [&mut still, &mut moving] {
+            h.command(Command::ZoomIn);
+            h.command(Command::ZoomIn);
+            h.key(Key::Home);
+        }
+        assert_eq!(moving.view().position(), still.view().position());
+    }
+
+    #[test]
+    fn the_side_panel_slides_and_keeps_its_width() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until_sharp();
+        let whole = h.view().viewport();
+        for panel in [Panel::Pages, Panel::Outline, Panel::Search] {
+            h.app.set_panel(Some(panel));
+            h.step(|_| {});
+            h.step(|_| {});
+            assert_eq!(whole.x - h.view().viewport().x, panel::WIDTH, "{panel:?}");
+            // Nothing moves up or down.
+            assert_eq!(h.view().viewport().y, whole.y);
+        }
+
+        // Its edge can be dragged, within limits.
+        let mut edge = panel::WIDTH;
+        for (to, width) in [(330.0, 330.0), (20.0, 216.0), (790.0, 400.0)] {
+            h.move_to(egui::pos2(edge, 300.0));
+            h.press(egui::pos2(edge, 300.0));
+            h.move_to(egui::pos2(to, 300.0));
+            h.release(egui::pos2(to, 300.0));
+            h.step(|_| {});
+            assert_eq!(whole.x - h.view().viewport().x, width, "dragged to {to}");
+            edge = width;
+        }
+
+        h.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+        h.app.set_panel(None);
+        let mut widths = Vec::new();
+        for _ in 0..40 {
+            h.step(|_| {});
+            widths.push(h.view().viewport().x);
+        }
+        assert!(widths.is_sorted(), "{widths:?}");
+        let between = widths.iter().filter(|w| **w > 400.0 && **w < whole.x);
+        assert!(between.count() > 5, "{widths:?}");
+        assert_eq!(widths.last(), Some(&whole.x));
+    }
+
+    #[test]
+    fn a_wide_side_panel_shows_two_pages_in_a_row() {
+        let file = Pages::new("columns", 9);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.app.store.state.panel_width = Some(330.0);
+        h.app.set_panel(Some(Panel::Pages));
+        h.step(|_| {});
+        h.step(|_| {});
+        // The right one in the first row, then the left one below.
+        for (x, y, page) in [(240.0, 0.0, 1), (90.0, 184.0, 2)] {
+            h.click(egui::pos2(x, 54.0 + y + 80.0));
+            assert_eq!(h.view().current_page(), page);
+        }
+    }
+
+    #[test]
+    fn pages_grow_with_their_frame_while_zooming() {
+        let file = Pages::new("in-step", 3);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+        let mut moving = 0;
+        for command in [Command::ZoomIn, Command::ZoomIn, Command::ZoomOut] {
+            h.command(command);
+            for _ in 0..24 {
+                // As long as a frame takes: sharp tiles arrive on the way.
+                std::thread::sleep(Duration::from_millis(16));
+                let before = h.view().zoom();
+                h.step(|_| {});
+                moving += usize::from(h.view().zoom() != before);
+                let page = h.view().place(0);
+                for image in &h.images {
+                    let left = f64::from(image.min.x) - page.x;
+                    let right = f64::from(image.max.x) - page.x - page.width;
+                    assert!(
+                        left > -1.0 && right < 1.0,
+                        "{command:?}: {left} and {right} outside the page"
+                    );
+                }
+            }
+        }
+        assert!(moving > 20, "{moving}");
+    }
+
+    #[test]
+    fn quick_zoom_steps_are_one_even_movement() {
+        let file = Pages::new("even", 3);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+        // A new step while the last one is on its way: the zoom never stops
+        // or jerks in between.
+        let mut rates = Vec::new();
+        let mut last = h.view().zoom();
+        for frame in 0..60 {
+            if frame % 8 == 0 && frame < 32 {
+                h.command(Command::ZoomIn);
+            } else {
+                h.step(|_| {});
+            }
+            let zoom = h.view().zoom();
+            rates.push((zoom / last).ln());
+            last = zoom;
+        }
+        let mut still = Harness::new(vec![file.0.clone()]);
+        still.until_sharp();
+        for _ in 0..4 {
+            still.command(Command::ZoomIn);
+        }
+        assert_eq!(last, still.view().zoom());
+        assert!(rates[1..24].iter().all(|r| *r > 0.001), "{rates:?}");
+        let jerk = rates.windows(2).map(|r| (r[1] - r[0]).abs());
+        assert!(jerk.fold(0.0, f64::max) < 0.035, "{rates:?}");
+    }
+
+    #[test]
+    fn the_whole_page_number_shows() {
+        // The number has as many digits as there is room for.
+        for (count, page) in [(9, 8), (88, 88), (577, 506), (888, 888), (1888, 1888)] {
+            let file = Pages::new(&format!("digits-{count}"), count);
+            let mut h = Harness::new(vec![file.0.clone()]);
+            h.until_sharp();
+            h.app.tabs.current_mut().unwrap().go_to_page(page - 1);
+            h.step(|_| {});
+            h.step(|_| {});
+            let shown = h.texts.iter().find(|(text, at, _)| {
+                *text == page.to_string() && at.min.y > 520.0 && at.min.x < 200.0
+            });
+            let (_, at, clip) = shown.expect("the page number");
+            assert!(
+                clip.min.x <= at.min.x && at.max.x <= clip.max.x,
+                "{page} of {count}: {at:?} in {clip:?}"
+            );
         }
     }
 }
