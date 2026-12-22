@@ -3007,6 +3007,20 @@ mod tests {
         assert_eq!(h.doc().page_count(), 3);
         assert!(h.doc().saved_at().is_none());
 
+        // Their tabs have a paper clip before the name.
+        h.step(|_| {});
+        let tabs = h
+            .texts
+            .iter()
+            .filter(|(text, at, _)| at.max.y < 48.0 && text.contains(".pdf"));
+        let mut starts: Vec<_> = tabs.map(|(_, at, _)| at.min.x).collect();
+        starts.sort_by(f32::total_cmp);
+        let [saved, first, second] = starts[..] else {
+            panic!("{starts:?}");
+        };
+        let clip = (first - saved) - (second - first);
+        assert!((10.0..30.0).contains(&clip), "{starts:?}");
+
         h.app.remember(&ctx);
         let state = &h.app.store.state;
         // As it is written on this system.

@@ -43,7 +43,7 @@ pub const ATTACHMENT_FAILED: &str =
 
 /// Shown over the tab of an attachment.
 pub fn attachment_hint(name: &str) -> String {
-    format!("{name} (bilaga, inte sparad av Glimt)")
+    format!("{name} (temporär bilaga)")
 }
 
 pub const DROP_HINT: &str = "Du kan också släppa en PDF var som helst i fönstret.";

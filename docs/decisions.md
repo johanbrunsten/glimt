@@ -462,7 +462,7 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 **Problem:** en bilaga som dras från ett mejlprogram är ingen fil. winit tar bara emot sökvägar, så inget hände.
 
 **Val**
-- **Bilagan öppnas ur minnet** (`Input::Memory`, högst 1 GB). Den hamnar inte i Senaste och öppnas inte igen vid nästa start, eftersom det inte finns någon fil att öppna. Två bilagor med samma namn blir två flikar.
+- **Bilagan öppnas ur minnet** (`Input::Memory`, högst 1 GB). Den hamnar inte i Senaste och öppnas inte igen vid nästa start, eftersom det inte finns någon fil att öppna. Två bilagor med samma namn blir två flikar. Ett gem före namnet i fliken visar att den är temporär.
 - **Windows:** en egen mottagare (`windows_drop.rs`) ersätter winits, eftersom ett fönster bara kan ha en. Den tar sökvägar (`CF_HDROP`) först, annars namnlista och innehåll (`FileGroupDescriptorW`, `FileContents`) som ström eller minnesblock. Inget skrivs till disk.
 - **Innehållet läses på UI-tråden på Windows**, ett undantag från regeln att den aldrig blockeras: avsändaren får ta tillbaka innehållet när `Drop` har svarat.
 - **macOS:** Mail och andra program lämnar ett löfte om en fil (`NSFilePromiseReceiver`) och skriver den själva i en mapp som mottagaren anger. Det går inte att göra i minnet. **Användaren har godkänt** en privat tillfällig mapp (0700) som undantag från regeln att inget annat än inställningarna skrivs. Filen läses på en bakgrundstråd och mappen raderas direkt. Efter en krasch städas den vid nästa start.

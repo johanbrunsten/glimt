@@ -14,6 +14,8 @@ const WIDEST: f32 = 240.0;
 const SPACE: f32 = 4.0;
 const NARROWEST: f32 = 96.0;
 const CLOSE: f32 = 18.0;
+/// The paper clip of an attachment.
+const CLIP: f32 = 14.0;
 
 #[derive(Default)]
 pub struct Tabs {
@@ -196,11 +198,21 @@ impl Tabs {
         let doc = &self.list[number];
         let active = number == self.active;
         let title = self.title(number);
+        let attached = doc.saved_at().is_none();
         // By document, so that a drag goes on when the tab changes place.
         let id = Id::unique(("tab", doc.id));
         let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Tab, true, active, title.clone())
+            egui::WidgetInfo::selected(
+                egui::Role::Tab,
+                true,
+                active,
+                if attached {
+                    strings::attachment_hint(&title)
+                } else {
+                    title.clone()
+                },
+            )
         });
         let mut action = None;
         if response.is_pointer_button_down_on() && !active {
@@ -240,7 +252,14 @@ impl Tabs {
             icons::focus_ring(&painter, pill, visuals);
         }
 
-        let room = pill.width() - 12.0 - CLOSE - 12.0;
+        let mut left = pill.min.x + 12.0;
+        if attached {
+            // It is not there the next time Glimt starts.
+            let center = pos2(left + CLIP / 2.0, pill.center().y);
+            icons::Icon::Clip.paint(&painter, center, CLIP, color);
+            left += CLIP + 5.0;
+        }
+        let room = pill.max.x - left - CLOSE - 12.0;
         let family = if active {
             egui::FontFamily::Name(crate::fonts::MEDIUM.into())
         } else {
@@ -251,7 +270,7 @@ impl Tabs {
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = painter.layout_job(job);
         let y = pill.center().y - galley.size().y / 2.0;
-        painter.galley(pos2(pill.min.x + 12.0, y), galley, color);
+        painter.galley(pos2(left, y), galley, color);
 
         if active || hovered {
             let center = pos2(pill.max.x - 7.0 - CLOSE / 2.0, pill.center().y);
