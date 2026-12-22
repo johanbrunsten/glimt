@@ -231,6 +231,7 @@ impl Command {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub fn from_tag(tag: usize) -> Self {
         let recent = || C::Recent(tag - ALL.len());
         ALL.get(tag).copied().unwrap_or_else(recent)
