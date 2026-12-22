@@ -173,6 +173,7 @@ jobs:
             to 120 "$B" "Årsrapport.pdf" > page.txt 2>&1 || { cat page.txt; exit 1; }
           cat page.txt
           "$py" scripts/check_screenshot.py shot.bmp
+          grep -q "^phase drops_ready" page.txt || { echo "::error::no drag and drop"; exit 1; }
           # The same with the search panel open and a match marked.
           GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_SCREENSHOT=search.bmp GLIMT_SMOKE_SEARCH=avloppsvatten \
             to 120 "$B" crates/glimt-core/tests/data/search.pdf
@@ -190,6 +191,18 @@ jobs:
             "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > menu.txt 2>&1 || { cat menu.txt; exit 1; }
           cat menu.txt
           test "$(grep -c '^menu=Panel' menu.txt)" = 1
+
+      # All but the mouse and AppKit's own receiver is real.
+      - name: Drop an attachment
+        if: runner.os == 'macOS'
+        run: |
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_DROP="Årsrapport.pdf" perl -e 'alarm shift; exec @ARGV' 120 \
+            "${{ steps.bin.outputs.path }}" > drop.txt 2>&1 || { cat drop.txt; exit 1; }
+          cat drop.txt
+          grep -q "entered=true hovering=true promised=1 received=1" drop.txt
+          grep -q "^received_attachment=" drop.txt
+          grep -q "^first_page_ms=" drop.txt
+          if ls "$TMPDIR" | grep glimt-drop-; then echo "::error::the attachment is still there"; exit 1; fi
 
       - name: Copy and paste
         run: scripts/smoke-clipboard.sh "${{ steps.bin.outputs.path }}"

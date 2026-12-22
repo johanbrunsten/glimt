@@ -18,5 +18,5 @@ pub use engine::{
 pub use index::{Hit, IndexedPage, Query};
 pub use mupdf_engine::{MuPdfDocument, MuPdfEngine, MuPdfPage};
 pub use worker::{
-    finish_threads, DocumentWorker, Event, FileStamp, PageHits, RenderJob, SearchProgress,
+    finish_threads, DocumentWorker, Event, FileStamp, Input, PageHits, RenderJob, SearchProgress,
 };

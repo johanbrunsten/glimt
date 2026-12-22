@@ -748,6 +748,7 @@ name = "glimt-app"
 version = "0.1.2"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "eframe",
  "embed-resource",
  "glimt-core",
@@ -756,6 +757,8 @@ dependencies = [
  "pollster",
  "rfd",
  "wgpu",
+ "windows",
+ "windows-core",
  "winit",
 ]
 

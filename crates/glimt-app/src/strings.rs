@@ -36,6 +36,16 @@ pub const PREVIOUS_TAB: &str = "Föregående flik";
 pub const NEXT_PAGE: &str = "Nästa sida";
 pub const PREVIOUS_PAGE: &str = "Föregående sida";
 pub const CONTINUE: &str = "Fortsätt läsa";
+/// The name of an attachment that has none.
+pub const ATTACHMENT: &str = "Bilaga.pdf";
+pub const ATTACHMENT_FAILED: &str =
+    "Bilagan kunde inte hämtas. Spara den från mejlprogrammet och öppna den därifrån.";
+
+/// Shown over the tab of an attachment.
+pub fn attachment_hint(name: &str) -> String {
+    format!("{name} (temporär bilaga)")
+}
+
 pub const DROP_HINT: &str = "Du kan också släppa en PDF var som helst i fönstret.";
 
 /// What macOS expects in every program's menus.

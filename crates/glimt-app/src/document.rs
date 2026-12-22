@@ -15,8 +15,8 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 use glimt_core::{
-    Action as Target, Area, DocumentWorker, EngineError, Event, FileStamp, Link, MuPdfEngine, Quad,
-    RenderJob,
+    Action as Target, Area, DocumentWorker, EngineError, Event, FileStamp, Input, Link,
+    MuPdfEngine, Quad, RenderJob,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -106,7 +106,9 @@ struct Press {
 pub struct Document {
     /// Different for every document opened.
     pub id: u64,
+    /// Only a name if it is read from memory: see [`Self::file`].
     pub path: PathBuf,
+    in_memory: bool,
     pub name: String,
     pub requested: Instant,
     /// Its place among the tabs of the last session, if it comes from there.
@@ -169,16 +171,41 @@ pub struct Document {
 }
 
 impl Document {
-    /// Starts opening `path` in the background.
-    pub fn open(path: PathBuf, ctx: &egui::Context) -> std::io::Result<Self> {
+    /// Starts opening `file` in the background.
+    pub fn open(file: PathBuf, ctx: &egui::Context) -> std::io::Result<Self> {
+        Self::start(file.clone(), file.into(), ctx)
+    }
+
+    /// Starts opening an attachment that only exists in memory.
+    pub fn open_attachment(
+        name: &str,
+        contents: Vec<u8>,
+        ctx: &egui::Context,
+    ) -> std::io::Result<Self> {
+        let mut doc = Self::start(name.into(), Input::Memory(contents), ctx)?;
+        doc.in_memory = true;
+        Ok(doc)
+    }
+
+    /// The file it is read from, if any.
+    pub fn file(&self) -> Option<&Path> {
+        (!self.in_memory).then_some(&*self.path)
+    }
+
+    /// Where the document can be opened again. `None` for an attachment.
+    pub fn saved_at(&self) -> Option<&Path> {
+        self.file().filter(|path| !crate::drops::is_temporary(path))
+    }
+
+    fn start(path: PathBuf, input: Input, ctx: &egui::Context) -> std::io::Result<Self> {
         let requested = Instant::now();
         let ctx = ctx.clone();
-        let worker =
-            DocumentWorker::spawn(MuPdfEngine, path.clone(), move || ctx.request_repaint())?;
+        let worker = DocumentWorker::spawn(MuPdfEngine, input, move || ctx.request_repaint())?;
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: file_name(&path),
             path,
+            in_memory: false,
             requested,
             slot: None,
             stamp: None,

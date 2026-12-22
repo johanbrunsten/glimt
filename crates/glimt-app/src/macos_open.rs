@@ -13,18 +13,25 @@
 //! as the one in the window on Windows (`commands.rs`). Its entries go to a
 //! method added to the same delegate, and what is chosen is queued as above.
 //!
+//! Attachments dragged from a mail program are promises: the program writes
+//! the file in a folder we name, once it is dropped. winit does not take
+//! them, so three methods of its window delegate are wrapped. The folder is
+//! private and goes as soon as the file has been read into memory (D-029).
+//!
 //! All Objective-C code in Glimt lives in this module.
 
 use crate::commands::{self, Command, Item, Status};
+use crate::drops::Incoming;
 use crate::strings::{self, mac};
+use block2::{DynBlock, RcBlock};
 use eframe::egui::{Key, KeyboardShortcut};
 use objc2::encode::{Encode, Encoding};
 use objc2::ffi;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2::{class, msg_send, sel};
+use objc2::{class, msg_send, sel, ClassType};
 use objc2_foundation::{NSArray, NSString, NSURL};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -444,4 +451,337 @@ pub fn press_key(key: char) {
             isARepeat: false, keyCode: 0u16];
         let _: () = msg_send![app, postEvent: event, atStart: false];
     }
+}
+
+/// Folders for attachments are called this, the process id and a number.
+const DROP_FOLDER: &str = "glimt-drop-";
+
+/// winit's own methods, called first.
+static ENTERED: OnceLock<Imp> = OnceLock::new();
+static PERFORM: OnceLock<Imp> = OnceLock::new();
+static EXITED: OnceLock<Imp> = OnceLock::new();
+
+type Ask = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+type Tell = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+
+/// Lets promised files be dropped on the window of `view`. On the main
+/// thread, once.
+pub fn install_drops(view: std::ptr::NonNull<std::ffi::c_void>) -> Result<(), String> {
+    // What a crash may have left. Not worth waiting for.
+    let _ = std::thread::Builder::new().spawn(|| clean_drops(false));
+    // SAFETY: on the main thread with a live NSView. The selectors are
+    // standard AppKit, and the replacements have the types of the methods
+    // that they replace. (winit answers `draggingEntered:` with a bool, where
+    // AppKit reads an NSDragOperation; 1 is "copy" in both.)
+    unsafe {
+        let view: *mut AnyObject = view.as_ptr().cast();
+        let window: *mut AnyObject = msg_send![view, window];
+        let delegate: *mut AnyObject = msg_send![window, delegate];
+        let delegate = delegate.as_ref().ok_or("the window has no delegate")?;
+        let wrap = |name: Sel, new: Imp, old: &OnceLock<Imp>| {
+            let method = ffi::class_getInstanceMethod(delegate.class(), name);
+            if method.is_null() {
+                return Err(format!("the window does not implement {name:?}"));
+            }
+            let before = ffi::method_setImplementation(method.cast_mut(), new);
+            let _ = old.set(before.ok_or("no implementation")?);
+            Ok(())
+        };
+        wrap(
+            sel!(draggingEntered:),
+            std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize,
+                Imp,
+            >(drag_entered),
+            &ENTERED,
+        )?;
+        wrap(
+            sel!(performDragOperation:),
+            std::mem::transmute::<Ask, Imp>(drag_dropped),
+            &PERFORM,
+        )?;
+        wrap(
+            sel!(draggingExited:),
+            std::mem::transmute::<Tell, Imp>(drag_exited),
+            &EXITED,
+        )?;
+        // Adds to the types that winit has asked for.
+        let _: () = msg_send![window, registerForDraggedTypes: &*promise_types()];
+    }
+    Ok(())
+}
+
+/// # Safety
+/// On the main thread.
+unsafe fn promise_types() -> Retained<NSArray<NSString>> {
+    msg_send![class!(NSFilePromiseReceiver), readableDraggedTypes]
+}
+
+/// # Safety
+/// Called by AppKit, as the others below.
+unsafe extern "C-unwind" fn drag_entered(
+    this: *mut AnyObject,
+    cmd: Sel,
+    info: *mut AnyObject,
+) -> usize {
+    const COPY: usize = 1;
+    const GENERIC: usize = 4;
+    if let Some(winit) = ENTERED.get() {
+        let winit = std::mem::transmute::<Imp, Ask>(*winit);
+        if winit(this, cmd, info).as_bool() {
+            return COPY;
+        }
+    }
+    let board: *mut AnyObject = msg_send![info, draggingPasteboard];
+    let promised: *mut AnyObject = msg_send![board, availableTypeFromArray: &*promise_types()];
+    if promised.is_null() {
+        return 0;
+    }
+    crate::drops::hover(true);
+    let allowed: usize = msg_send![info, draggingSourceOperationMask];
+    if allowed & COPY != 0 {
+        COPY
+    } else {
+        allowed & GENERIC
+    }
+}
+
+unsafe extern "C-unwind" fn drag_exited(this: *mut AnyObject, cmd: Sel, info: *mut AnyObject) {
+    crate::drops::hover(false);
+    if let Some(winit) = EXITED.get() {
+        std::mem::transmute::<Imp, Tell>(*winit)(this, cmd, info);
+    }
+}
+
+unsafe extern "C-unwind" fn drag_dropped(
+    this: *mut AnyObject,
+    cmd: Sel,
+    info: *mut AnyObject,
+) -> Bool {
+    crate::drops::hover(false);
+    if let Some(winit) = PERFORM.get() {
+        let winit = std::mem::transmute::<Imp, Ask>(*winit);
+        if winit(this, cmd, info).as_bool() {
+            return Bool::YES;
+        }
+    }
+    let board: *mut AnyObject = msg_send![info, draggingPasteboard];
+    match receive_promises(&promises(board)) {
+        Ok(count) => Bool::new(count > 0),
+        Err(e) => {
+            eprintln!("glimt: could not receive what was dropped: {e}");
+            Bool::NO
+        }
+    }
+}
+
+/// A folder of our own, gone with this value.
+struct DropFolder(PathBuf);
+
+impl DropFolder {
+    fn new() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{DROP_FOLDER}{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // Fails if there is anything there already.
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for DropFolder {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("glimt: could not remove {}: {e}", self.0.display());
+        }
+    }
+}
+
+/// Removes folders for attachments that ended processes have left, and when
+/// `closing` those of this one.
+pub fn clean_drops(closing: bool) {
+    extern "C" {
+        fn kill(process: i32, signal: i32) -> i32;
+    }
+    let own = std::process::id();
+    let ended = |process: u32| {
+        i32::try_from(process).is_ok_and(|p| {
+            // SAFETY: signal 0 only asks whether the process exists.
+            p > 0 && unsafe { kill(p, 0) } != 0
+        })
+    };
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let process = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(DROP_FOLDER)?.split_once('-')?.0.parse().ok());
+        let ours = entry.file_type().is_ok_and(|t| t.is_dir());
+        if ours && process.is_some_and(|p| ended(p) || (closing && p == own)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The files promised on the pasteboard.
+///
+/// # Safety
+/// On the main thread, with an NSPasteboard.
+unsafe fn promises(board: *mut AnyObject) -> Retained<NSArray<AnyObject>> {
+    let kinds = NSArray::from_slice(&[class!(NSFilePromiseReceiver)]);
+    let receivers: Option<Retained<NSArray<AnyObject>>> = msg_send![board,
+        readObjectsForClasses: &*kinds, options: std::ptr::null_mut::<AnyObject>()];
+    receivers.unwrap_or_default()
+}
+
+/// Asks for promised files. They arrive later, on another thread. Returns
+/// their number.
+///
+/// # Safety
+/// On the main thread, from `performDragOperation:` (AppKit insists), with
+/// what [`promises`] gave.
+unsafe fn receive_promises(receivers: &NSArray<AnyObject>) -> Result<usize, String> {
+    let queue: Retained<AnyObject> = msg_send![class!(NSOperationQueue), new];
+    let options: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+    for receiver in receivers.iter() {
+        // One each, as two attachments may have the same name. The block
+        // keeps it, and AppKit keeps the block until the last file is there.
+        let folder = DropFolder::new().map_err(|e| e.to_string())?;
+        let url = NSURL::fileURLWithPath(&ns(&folder.0.to_string_lossy()));
+        let reader = RcBlock::new(move |file: *mut NSURL, error: *mut AnyObject| {
+            let file = file.as_ref().and_then(|f| f.path());
+            let file = file.map(|f| PathBuf::from(f.to_string()));
+            let contents = if error.is_null() {
+                read_promised(&folder, file.as_deref())
+            } else {
+                let text: Retained<NSString> = msg_send![error, localizedDescription];
+                Err(text.to_string())
+            };
+            let name = file.as_deref().and_then(Path::file_name);
+            let name = name.map(|n| n.to_string_lossy()).unwrap_or_default();
+            crate::drops::arrive(vec![Incoming::Attachment {
+                name: crate::drops::shown_name(&name),
+                contents,
+            }]);
+        });
+        let _: () = msg_send![&*receiver, receivePromisedFilesAtDestination: &*url,
+            options: &*options, operationQueue: &*queue, reader: &*reader];
+    }
+    Ok(receivers.len())
+}
+
+/// Reads a file that another program has written in `folder`, and removes it.
+fn read_promised(folder: &DropFolder, file: Option<&Path>) -> Result<Vec<u8>, String> {
+    let file = file.ok_or("no file")?;
+    if !file.starts_with(&folder.0) {
+        return Err("written somewhere else".into());
+    }
+    let info = std::fs::symlink_metadata(file).map_err(|e| e.to_string())?;
+    if !info.is_file() || info.len() > crate::drops::LARGEST {
+        return Err("not a file, or too large".into());
+    }
+    let contents = std::fs::read(file).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(file);
+    contents
+}
+
+/// The file that [`rehearse_drop`] promises, and the pasteboard it is on.
+static PROMISED: OnceLock<PathBuf> = OnceLock::new();
+static BOARD: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+
+objc2::define_class!(
+    // SAFETY: NSObject has no rules for its subclasses, and this has no state.
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[name = "GlimtRehearsal"]
+    struct Rehearsal;
+
+    /// The drag, as AppKit describes it to the window.
+    impl Rehearsal {
+        #[unsafe(method(draggingPasteboard))]
+        fn board(&self) -> *mut AnyObject {
+            BOARD.load(Ordering::Relaxed)
+        }
+
+        #[unsafe(method(draggingSourceOperationMask))]
+        fn allowed(&self) -> usize {
+            1
+        }
+    }
+
+    /// The mail program, and AppKit's NSFilePromiseReceiver.
+    impl Rehearsal {
+        #[unsafe(method_id(filePromiseProvider:fileNameForType:))]
+        fn name(&self, _: &AnyObject, _: &NSString) -> Retained<NSString> {
+            let name = PROMISED.get().and_then(|p| p.file_name());
+            ns(&name.unwrap_or_default().to_string_lossy())
+        }
+
+        /// Required, but only called during a drag with the mouse.
+        #[unsafe(method(filePromiseProvider:writePromiseToURL:completionHandler:))]
+        fn unused(&self, _: &AnyObject, _: &NSURL, done: &DynBlock<dyn Fn(*mut AnyObject)>) {
+            done.call((std::ptr::null_mut(),));
+        }
+
+        #[unsafe(method(receivePromisedFilesAtDestination:options:operationQueue:reader:))]
+        fn write(
+            &self,
+            folder: &NSURL,
+            _: &AnyObject,
+            _: &AnyObject,
+            reader: &DynBlock<dyn Fn(*mut NSURL, *mut AnyObject)>,
+        ) {
+            let (Some(from), Some(folder)) = (PROMISED.get(), folder.path()) else {
+                return;
+            };
+            let to = Path::new(&folder.to_string()).join(from.file_name().unwrap_or_default());
+            if let Err(e) = std::fs::copy(from, &to) {
+                eprintln!("glimt: rehearsed drop: {e}");
+            }
+            let url = NSURL::fileURLWithPath(&ns(&to.to_string_lossy()));
+            reader.call((Retained::as_ptr(&url).cast_mut(), std::ptr::null_mut()));
+        }
+    }
+);
+
+/// Drops `file` on the window much as a mail program does (smoke tests).
+/// AppKit only hands over promised files during a drag with the mouse, so
+/// that one step is played by [`Rehearsal`].
+pub fn rehearse_drop(file: &Path) -> Result<(), String> {
+    let _ = PROMISED.set(file.to_path_buf());
+    // SAFETY: on the main thread, standard selectors with correct
+    // signatures. The objects are kept until the process ends, as the
+    // provider and the pasteboard do not keep their delegate.
+    unsafe {
+        let source: Retained<Rehearsal> = msg_send![Rehearsal::class(), new];
+        let source = Retained::into_raw(source).cast::<AnyObject>();
+        let provider: *mut AnyObject = msg_send![class!(NSFilePromiseProvider), alloc];
+        let provider: *mut AnyObject =
+            msg_send![provider, initWithFileType: &*ns("com.adobe.pdf"), delegate: source];
+        let provider = provider.as_ref().ok_or("no provider")?;
+        let board: Retained<AnyObject> = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+        let written: bool = msg_send![&*board, writeObjects: &*NSArray::from_slice(&[provider])];
+        if !written {
+            return Err("nothing on the pasteboard".into());
+        }
+        let board = Retained::into_raw(board);
+        BOARD.store(board, Ordering::Relaxed);
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let windows: Retained<AnyObject> = msg_send![app, windows];
+        let window: *mut AnyObject = msg_send![&*windows, firstObject];
+        let delegate: *mut AnyObject = msg_send![window, delegate];
+        let entered: bool = msg_send![delegate, draggingEntered: source];
+        let hovering = crate::drops::hovering();
+        let _: () = msg_send![delegate, draggingExited: source];
+        let found = promises(board).len();
+        let source = source.as_ref().ok_or("no source")?;
+        let received = receive_promises(&NSArray::from_slice(&[source]))?;
+        println!(
+            "rehearsed_drop entered={entered} hovering={hovering} promised={found} received={received}"
+        );
+    }
+    Ok(())
 }

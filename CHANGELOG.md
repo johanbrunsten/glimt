@@ -9,6 +9,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - Menyrad: högst upp på skärmen på macOS och högst upp i fönstret på Windows.
 - Startvyn visar var du var i det senaste dokumentet och vilken mapp filerna ligger i.
 - Knappar för nästa och föregående sida.
+- Bilagor kan dras från mejlprogram och släppas i fönstret. De öppnas utan att sparas och har ett gem i fliken.
 
 ### Ändrat
 - Nya färger: varmt grått och bärnsten i ljust läge, grafit och bärnsten i mörkt.

@@ -71,7 +71,8 @@ Inverterade sidor får mörkt papper och ljus text, men färgerna behåller sin 
 - Glimt gör **aldrig** några nätverksanrop: ingen telemetri och ingen uppdateringskontroll.
 - JavaScript i PDF-filer körs aldrig. MuPDF byggs utan JavaScript-motor. Kommandon för att starta program och inbäddade filer körs inte heller.
 - Länkar ut ur dokumentet öppnas först när du har sett hela adressen och godkänt den. Bara `http`, `https` och `mailto` går att öppna, och då i systemets vanliga program.
-- Glimt skriver bara till en liten inställningsfil, `glimt.conf`. Den ligger i `~/Library/Application Support/Glimt` på macOS och i `%APPDATA%\Glimt` på Windows.
+- Glimt sparar bara en liten inställningsfil, `glimt.conf`. Den ligger i `~/Library/Application Support/Glimt` på macOS och i `%APPDATA%\Glimt` på Windows.
+- Bilagor kan dras direkt från ett mejlprogram och släppas i fönstret. De öppnas ur minnet, sparas inte och har ett gem i fliken. På macOS passerar bilagan en privat tillfällig mapp som raderas direkt.
 - I filen finns utseende, fönstrets plats, de öppna flikarna och de 8 senaste filerna. Listan över senaste filer stängs av under **Utseende → Visa senaste filer**.
 - Sida och zoom sparas för de 200 senast lästa filerna, men utan filnamn. Varje fil känns igen på en kontrollsumma (SHA-256) av sökvägen. Den som redan misstänker en viss fil kan ändå räkna ut summan och se att filen finns med.
 - Inget innehåll och inga lösenord sparas. Ta bort filen när Glimt är stängt för att glömma allt.

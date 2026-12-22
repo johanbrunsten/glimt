@@ -16,7 +16,7 @@ use std::path::Path;
 pub enum Source<'a> {
     /// A file on disk, read lazily by the engine.
     Path(&'a Path),
-    /// An in-memory PDF (used by the selftest and tests).
+    /// An in-memory PDF, such as a mail attachment.
     Bytes(&'a [u8]),
 }
 

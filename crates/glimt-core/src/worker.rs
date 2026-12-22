@@ -515,11 +515,25 @@ impl Drop for DocumentWorker {
     }
 }
 
+/// What to open.
+#[derive(Debug, Clone)]
+pub enum Input {
+    File(PathBuf),
+    /// All of a document that is not a file, such as a mail attachment.
+    Memory(Vec<u8>),
+}
+
+impl From<PathBuf> for Input {
+    fn from(path: PathBuf) -> Self {
+        Self::File(path)
+    }
+}
+
 impl DocumentWorker {
-    /// Starts opening `path`. `wake` is called after each event is queued.
+    /// Starts opening `input`. `wake` is called after each event is queued.
     pub fn spawn<E>(
         engine: E,
-        path: PathBuf,
+        input: impl Into<Input>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Self>
     where
@@ -532,8 +546,9 @@ impl DocumentWorker {
             wake: Arc::new(wake),
         };
         let for_thread = shared.clone();
+        let input = input.into();
         let thread = thread("glimt-document", move || {
-            document_thread(&engine, &path, &for_thread, &emitter);
+            document_thread(&engine, input, &for_thread, &emitter);
         })?;
         Ok(Self {
             shared,
@@ -674,8 +689,8 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<J
         .spawn(body)
 }
 
-fn document_thread<E: PdfEngine>(engine: &E, path: &Path, shared: &Arc<Shared>, out: &Emitter) {
-    let Some((doc, page_count, first_size)) = open(engine, path, shared, out) else {
+fn document_thread<E: PdfEngine>(engine: &E, input: Input, shared: &Arc<Shared>, out: &Emitter) {
+    let Some((doc, page_count, first_size)) = open(engine, input, shared, out) else {
         return;
     };
     let opened = Instant::now();
@@ -730,17 +745,21 @@ fn document_thread<E: PdfEngine>(engine: &E, path: &Path, shared: &Arc<Shared>, 
 /// Opens the document, asking for a password as many times as it takes.
 fn open<E: PdfEngine>(
     engine: &E,
-    path: &Path,
+    input: Input,
     shared: &Shared,
     out: &Emitter,
 ) -> Option<(E::Document, usize, PageSize)> {
     let mut password: Option<String> = None;
     // Before reading: a change after this gives a different stamp next time.
-    let stamp = FileStamp::of(path);
+    let (source, stamp) = match &input {
+        Input::File(path) => (Source::Path(path), FileStamp::of(path)),
+        // The engine keeps its own copy, and this one goes once it is open.
+        Input::Memory(bytes) => (Source::Bytes(bytes), None),
+    };
     loop {
         let t = Instant::now();
         let opened = guarded(|| {
-            let doc = engine.open(Source::Path(path), password.as_deref())?;
+            let doc = engine.open(source, password.as_deref())?;
             match doc.page_count()? {
                 0 => Err(EngineError::Open("document has no pages".into())),
                 pages => Ok((doc, pages)),

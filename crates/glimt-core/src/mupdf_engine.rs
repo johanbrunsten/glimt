@@ -62,8 +62,16 @@ impl PdfEngine for MuPdfEngine {
                     }
                 })?
             }
-            Source::Bytes(bytes) => mupdf::Document::from_bytes(bytes, "application/pdf")
-                .map_err(|e| EngineError::Open(e.to_string()))?,
+            Source::Bytes([]) => return Err(EngineError::Empty),
+            Source::Bytes(bytes) => {
+                mupdf::Document::from_bytes(bytes, "application/pdf").map_err(|e| {
+                    if is_pdf_header(&bytes[..bytes.len().min(1024)]) {
+                        EngineError::Open(e.to_string())
+                    } else {
+                        EngineError::NotPdf
+                    }
+                })?
+            }
         };
         if !doc.is_pdf() {
             return Err(EngineError::NotPdf);
@@ -109,7 +117,11 @@ fn has_pdf_header(path: &Path) -> bool {
     File::open(path)
         .and_then(|f| f.take(1024).read_to_end(&mut head))
         .is_ok()
-        && head.windows(5).any(|w| w == b"%PDF-")
+        && is_pdf_header(&head)
+}
+
+fn is_pdf_header(head: &[u8]) -> bool {
+    head.windows(5).any(|w| w == b"%PDF-")
 }
 
 impl MuPdfDocument {

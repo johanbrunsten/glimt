@@ -164,7 +164,11 @@ impl State {
                 }
                 "read" => state.files.extend(parse_file(rest)),
                 "recent" if !rest.is_empty() && state.recent.len() < MAX_RECENT => {
-                    state.recent.push(unescape(rest));
+                    let path = unescape(rest);
+                    // Earlier versions noted attachments from Apple Mail.
+                    if !crate::drops::is_temporary(Path::new(&path)) {
+                        state.recent.push(path);
+                    }
                 }
                 "recent-list" => state.show_recent = rest != "off",
                 _ => {}
