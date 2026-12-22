@@ -182,6 +182,9 @@ jobs:
             to 120 "$B" crates/glimt-core/tests/data/search.pdf
           "$py" scripts/check_screenshot.py dark.bmp --inverted
 
+      - name: Copy and paste
+        run: scripts/smoke-clipboard.sh "${{ steps.bin.outputs.path }}"
+
       # Slow runners must not fail the build: results are compared with
       # bench/baseline and only give warnings.
       - name: Benchmarks

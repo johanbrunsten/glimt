@@ -15,8 +15,10 @@ path = "src/main.rs"
 glimt-core = { path = "../glimt-core" }
 # wgpu renderer without eframe's default wgpu feature set: we pick backends
 # ourselves (Metal on macOS, DX12 on Windows; no Vulkan/GL loaders).
-eframe = { workspace = true, features = ["wgpu_no_default_features", "clipboard"] }
+eframe = { workspace = true, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal"] }
+# Text only: eframe's "clipboard" feature adds image formats (D-025).
+arboard = { version = "3.7", default-features = false }
 # Native file dialogs. Default features are Linux-only.
 rfd = { version = "0.18.0", default-features = false }
 # Blocks on futures: wgpu in --probe-gpu, and the file dialog's on its own
