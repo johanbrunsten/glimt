@@ -910,13 +910,13 @@ impl GlimtApp {
             FontId::proportional(13.0),
             ui.visuals().weak_text_color(),
         );
-        // Wide enough for the last page number.
+        // Wide enough for the last page number and the margins in the field.
         let digits = ui.painter().layout_no_wrap(
             "8".repeat(count.to_string().len()),
             egui::TextStyle::Body.resolve(ui.style()),
             egui::Color32::PLACEHOLDER,
         );
-        let field = (digits.size().x + 20.0).max(40.0);
+        let field = (digits.size().x + 24.0).max(40.0);
         let width = 2.0 * icons::BUTTON + field + of.size().x + 12.0 + 2.0 * PAD;
         let corner = area.left_bottom() + egui::vec2(FLOAT, -FLOAT - height);
         let left = egui::Rect::from_min_size(corner, egui::vec2(width, height));
@@ -1006,7 +1006,7 @@ impl GlimtApp {
             .add(
                 egui::TextEdit::singleline(&mut text)
                     .id(id)
-                    .desired_width(width - 8.0)
+                    .desired_width(width)
                     .align(egui::Align2::CENTER_CENTER),
             )
             .on_hover_text(strings::with_shortcut(strings::PAGE_HINT, &shortcut));
@@ -1847,6 +1847,8 @@ mod tests {
         size: egui::Vec2,
         /// Where pictures were drawn in the last frame.
         images: Vec<egui::Rect>,
+        /// Texts of the last frame, where they are and what shows of them.
+        texts: Vec<(String, egui::Rect, egui::Rect)>,
         /// Last: dropped after the app.
         _finish: Finish,
     }
@@ -1895,6 +1897,7 @@ mod tests {
                 app,
                 size: egui::vec2(800.0, 600.0),
                 images: Vec::new(),
+                texts: Vec::new(),
                 _finish: Finish,
             }
         }
@@ -1916,6 +1919,15 @@ mod tests {
                 _ => None,
             });
             self.images = images.collect();
+            let texts = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                    s.clip_rect,
+                )),
+                _ => None,
+            });
+            self.texts = texts.collect();
             // Nothing is drawn; egui insists that texture uploads are handled.
             output.textures_delta.clear();
         }
@@ -3097,5 +3109,26 @@ mod tests {
         assert!(rates[1..24].iter().all(|r| *r > 0.001), "{rates:?}");
         let jerk = rates.windows(2).map(|r| (r[1] - r[0]).abs());
         assert!(jerk.fold(0.0, f64::max) < 0.035, "{rates:?}");
+    }
+
+    #[test]
+    fn the_whole_page_number_shows() {
+        // The number has as many digits as there is room for.
+        for (count, page) in [(9, 8), (88, 88), (577, 506), (888, 888), (1888, 1888)] {
+            let file = Pages::new(&format!("digits-{count}"), count);
+            let mut h = Harness::new(vec![file.0.clone()]);
+            h.until_sharp();
+            h.app.tabs.current_mut().unwrap().go_to_page(page - 1);
+            h.step(|_| {});
+            h.step(|_| {});
+            let shown = h.texts.iter().find(|(text, at, _)| {
+                *text == page.to_string() && at.min.y > 520.0 && at.min.x < 200.0
+            });
+            let (_, at, clip) = shown.expect("the page number");
+            assert!(
+                clip.min.x <= at.min.x && at.max.x <= clip.max.x,
+                "{page} of {count}: {at:?} in {clip:?}"
+            );
+        }
     }
 }
