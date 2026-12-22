@@ -318,6 +318,7 @@ fn read_stream(stream: &IStream) -> std::result::Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::mem::ManuallyDrop;
