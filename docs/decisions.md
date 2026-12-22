@@ -438,3 +438,21 @@ Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler �
 | Minne, topp | 359–360 MB | 368–379 MB |
 
 Öppning av fyra av originalfilerna är oförändrad inom mätfelet (58–159 ms).
+
+## D-028 Nytt utseende och menyrad (2026-12-22)
+
+**Underlag:** användaren valde bland skisser: layout nära Evernotes PDF-visare, grafit och bärnsten i mörkt läge, varmt grått och bärnsten i ljust.
+
+**Val**
+- **Ett blad med flikar och dokument**, sidopanelen bredvid i egen färg. Sida, anpassning och zoom ligger i två svävande grupper över sidornas nedre hörn. Verktygsraden och flikraden är nu en rad.
+- **Plats under sista sidan** (`view::ROOM`): de svävande knapparna får aldrig dölja dokumentets slut, eftersom ritningar har sin titelruta där. "Anpassa sida" räknar med samma plats.
+- **Panelen är 216 punkter bred för miniatyrer** (en i bredd) och 290 för text. Byte mellan dem ändrar därför dokumentets bredd.
+- **En lista över kommandon** (`commands.rs`) ger namn, kortkommandon och menyer. Knappar, kortkommandon och båda menyraderna går genom `GlimtApp::run`.
+- **Menyrad på macOS** med `objc2`, som redan används, alltså utan nytt beroende. winits engelska standardmeny är avstängd. Menyn tar kortkommandona före fönstret, så ett tryck ger bara ett kommando. `muda` hade varit alternativet men drar in fler beroenden.
+- **Menyrad på Windows** ritas av egui i fönstret. Den nås inte med Alt.
+- **Ikonerna ritas som linjer** (`icons.rs`): ingen ikonfont och inga bilder.
+- Startvyn visar mapp och sida för senaste filer, men inte dag: tidszonen skulle kräva ett beroende.
+
+**Mätt** (M1 Pro, två körningar av varje, mot 0.1.2): text är oförändrad (119–120 fps, hopp 33 ms, första sidan 42 ms) och starten lika snabb. Programfilen är 83 kB större.
+
+Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället för 25 ms. Orsaken är att dokumentytan är 26 punkter högre, så att ofta två ritningar syns i stället för en. Med lika stor yta är versionerna lika: 25–33 ms i den mindre ytan och 117–121 ms i den större. Ritningar med en enda sida påverkas inte.

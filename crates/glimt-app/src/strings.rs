@@ -21,6 +21,42 @@ pub fn empty_hint(shortcut: &str) -> String {
     format!("Släpp en PDF här eller öppna en med {shortcut}.")
 }
 
+pub const MENU_FILE: &str = "Arkiv";
+pub const MENU_EDIT: &str = "Redigera";
+pub const MENU_VIEW: &str = "Visa";
+pub const MENU_GO: &str = "Gå";
+pub const MENU_HELP: &str = "Hjälp";
+pub const OPEN_RECENT: &str = "Öppna senaste";
+pub const NO_RECENT: &str = "Inga filer";
+pub const MENU_COPY: &str = "Kopiera";
+pub const MENU_SEARCH: &str = "Sök…";
+pub const MENU_GO_TO_PAGE: &str = "Gå till sida…";
+pub const NEXT_TAB: &str = "Nästa flik";
+pub const PREVIOUS_TAB: &str = "Föregående flik";
+pub const NEXT_PAGE: &str = "Nästa sida";
+pub const PREVIOUS_PAGE: &str = "Föregående sida";
+pub const CONTINUE: &str = "Fortsätt läsa";
+pub const DROP_HINT: &str = "Du kan också släppa en PDF var som helst i fönstret.";
+
+/// What macOS expects in every program's menus.
+#[cfg(target_os = "macos")]
+pub mod mac {
+    pub const ABOUT: &str = "Om Glimt";
+    pub const SERVICES: &str = "Tjänster";
+    pub const HIDE: &str = "Göm Glimt";
+    pub const HIDE_OTHERS: &str = "Göm övriga";
+    pub const SHOW_ALL: &str = "Visa alla";
+    pub const QUIT: &str = "Avsluta Glimt";
+    pub const WINDOW: &str = "Fönster";
+    pub const MINIMIZE: &str = "Minimera";
+    pub const ZOOM: &str = "Zooma";
+}
+
+/// Where the reader was in a file.
+pub fn continue_at(page: usize) -> String {
+    format!("Fortsätt på sida {page}")
+}
+
 pub const PAGE: &str = "Sida";
 pub const PAGE_HINT: &str = "Gå till sida";
 pub const ZOOM_IN: &str = "Zooma in";
@@ -85,7 +121,6 @@ pub fn version(number: &str) -> String {
 
 pub const CLOSE_TAB: &str = "Stäng fliken";
 pub const PANEL: &str = "Sidopanel";
-pub const PANEL_CLOSE: &str = "Stäng sidopanelen";
 pub const PANEL_PAGES: &str = "Sidor";
 pub const PANEL_OUTLINE: &str = "Innehåll";
 pub const OUTLINE_LOADING: &str = "Läser in…";

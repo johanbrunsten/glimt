@@ -13,6 +13,9 @@ use std::ops::Range;
 
 /// Space around and between pages, in UI points at every zoom.
 pub const GAP: f64 = 16.0;
+/// Space after the last page for the controls that float over the pages, so
+/// that they never hide its end: drawings have their title there.
+pub const ROOM: f64 = 56.0;
 pub const MIN_ZOOM: f64 = 0.1;
 pub const MAX_ZOOM: f64 = 32.0;
 
@@ -73,6 +76,8 @@ pub struct View {
     /// Horizontal distance from the middle of the pages to the middle of the
     /// viewport, in PDF points.
     pan: f64,
+    /// Extra space after the last page.
+    pub room: f64,
 }
 
 impl View {
@@ -87,6 +92,7 @@ impl View {
             page: 0,
             offset: 0.0,
             pan: 0.0,
+            room: 0.0,
         };
         view.stack(0);
         view.scroll_to(0.0);
@@ -143,7 +149,7 @@ impl View {
     }
 
     pub fn total_height(&self) -> f64 {
-        self.top(self.sizes.len())
+        self.top(self.sizes.len()) + self.room
     }
 
     /// The width that can be scrolled over: the widest page on screen.
@@ -354,7 +360,10 @@ impl View {
         let zoom = match fit {
             Fit::Free => return,
             Fit::Width => by_width,
-            Fit::Page => by_width.min(room(self.viewport.y) / f64::from(size.height)),
+            Fit::Page => {
+                let height = self.viewport.y - self.room as f32;
+                by_width.min(room(height) / f64::from(size.height))
+            }
         };
         self.pan = 0.0;
         self.change_zoom(zoom, Vec2::ZERO);

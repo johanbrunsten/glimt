@@ -17,7 +17,8 @@ for i in range(0, total * 4, 4):
     b, g, r = pixels[i], pixels[i + 1], pixels[i + 2]
     white += r > 250 and g > 250 and b > 250
     amber += r > 230 and 150 < g < 180 and b < 60
-    marks += 240 < r < 252 and 215 < g < 232 and 170 < b < 205
+    # Not the interface's own light amber, FBE6C2.
+    marks += 240 < r < 250 and 215 < g < 232 and 170 < b < 205
     paper += abs(r - 0x1B) < 3 and abs(g - 0x1C) < 3 and abs(b - 0x1F) < 3
     ink += r > 200 and g > 200 and b > 200
 if "--inverted" in sys.argv:

@@ -229,6 +229,7 @@ impl Document {
                         .map(|(p, s)| file_version(p, s));
                     self.resume = self.resume.filter(|(v, _)| Some(*v) == version);
                     let view = self.view.insert(View::new(page_count, first_size));
+                    view.room = crate::view::ROOM;
                     if let Some((_, place)) = self.resume {
                         view.restore(place);
                     }

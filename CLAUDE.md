@@ -13,7 +13,8 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Sökning (D-015): matchningsreglerna finns i `glimt-core/src/index.rs`. Indexering väntar medan sidor renderas, om ingen söker. Teckenpositioner hämtas per sida vid behov och lagras aldrig för hela dokumentet.
 - Flikar (D-018): bara den aktiva fliken renderar. Övriga behåller en förhandsbild (`Document::suspend`) och textindexeras en i taget när ingen annan renderar (`DocumentWorker::set_background`). Externa adresser går bara via `glimt-app/src/external.rs`.
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
-- Utseende (D-020): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
+- Kommandon (D-028): namn, kortkommandon och menyer finns bara i `glimt-app/src/commands.rs` och körs av `GlimtApp::run`. Macs menyrad görs i `macos_open.rs`, Windows menyrad ritas i fönstret. Ikoner i `icons.rs`. De svävande knapparna får aldrig dölja dokumentets slut (`view::ROOM`).
+- Utseende (D-020, D-028): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Storlek (D-025): beroenden byggs med `opt-level = "s"` utom undantagen i `Cargo.toml`. Slå inte på eframes `clipboard`; urklipp går via `clipboard.rs`. Typsnitten är delmängder (`scripts/subset-fonts.sh`).
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).

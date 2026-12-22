@@ -31,7 +31,7 @@ Glimt är inte signerat med något utvecklarcertifikat, så operativsystemet var
 
 ## Kortkommandon
 
-Visas även i Glimt med **F1** eller knappen **?**.
+Visas även i Glimt med **F1** eller **Hjälp → Kortkommandon**.
 
 | | macOS | Windows |
 |---|---|---|
@@ -59,7 +59,7 @@ Visas även i Glimt med **F1** eller knappen **?**.
 
 ## Utseende
 
-Under **Utseende** i verktygsraden väljer du gränssnittets färger och hur sidorna visas:
+Under **Visa → Utseende**, eller med halvcirkeln uppe till höger, väljer du gränssnittets färger och hur sidorna visas:
 
 - **Automatiskt:** sidorna inverteras när gränssnittet är mörkt.
 - **Normala**, **Inverterade** eller **Sepia** gäller alltid.
