@@ -3031,6 +3031,33 @@ mod tests {
     }
 
     #[test]
+    fn files_that_apple_mail_drags_are_attachments() {
+        // Mail hands over a file in a folder of its own, not a promise.
+        let dir = Dir::new("mail");
+        let folder = dir.0.join("Mail Downloads/6A2877C7");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Årsrapport.pdf");
+        std::fs::copy(plain(), &path).unwrap();
+        let mut h = Harness::new(vec![plain(), path.clone()]);
+        until_tabs(&mut h, 2);
+        h.until_sharp();
+        assert_eq!(h.doc().file(), Some(&*path));
+        assert!(h.doc().saved_at().is_none());
+        let ctx = h.ctx.clone();
+        h.app.remember(&ctx);
+        let state = &h.app.store.state;
+        assert_eq!(state.tabs.len(), 1);
+        assert!(state.recent.iter().all(|p| !p.contains("Mail Downloads")));
+        assert!(h.app.store.find(path.to_str().unwrap()).is_none());
+        // The same file again is the same tab.
+        h.app.receive(vec![Incoming::File(path)], &ctx);
+        for _ in 0..5 {
+            h.step(|_| {});
+        }
+        assert_eq!(h.app.tabs.len(), 2);
+    }
+
+    #[test]
     fn attachments_that_cannot_be_opened_say_why() {
         for (contents, message) in [
             (Err("gone".into()), strings::ATTACHMENT_FAILED),

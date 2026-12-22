@@ -106,9 +106,9 @@ struct Press {
 pub struct Document {
     /// Different for every document opened.
     pub id: u64,
-    /// Only a name for an attachment: see [`Self::saved_at`].
+    /// Only a name if it is read from memory: see [`Self::file`].
     pub path: PathBuf,
-    attachment: bool,
+    in_memory: bool,
     pub name: String,
     pub requested: Instant,
     /// Its place among the tabs of the last session, if it comes from there.
@@ -183,13 +183,18 @@ impl Document {
         ctx: &egui::Context,
     ) -> std::io::Result<Self> {
         let mut doc = Self::start(name.into(), Input::Memory(contents), ctx)?;
-        doc.attachment = true;
+        doc.in_memory = true;
         Ok(doc)
+    }
+
+    /// The file it is read from, if any.
+    pub fn file(&self) -> Option<&Path> {
+        (!self.in_memory).then_some(&*self.path)
     }
 
     /// Where the document can be opened again. `None` for an attachment.
     pub fn saved_at(&self) -> Option<&Path> {
-        (!self.attachment).then_some(&*self.path)
+        self.file().filter(|path| !crate::drops::is_temporary(path))
     }
 
     fn start(path: PathBuf, input: Input, ctx: &egui::Context) -> std::io::Result<Self> {
@@ -200,7 +205,7 @@ impl Document {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: file_name(&path),
             path,
-            attachment: false,
+            in_memory: false,
             requested,
             slot: None,
             stamp: None,

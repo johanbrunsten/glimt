@@ -57,7 +57,7 @@ impl Tabs {
     }
 
     pub fn position(&self, path: &Path) -> Option<usize> {
-        self.list.iter().position(|d| d.saved_at() == Some(path))
+        self.list.iter().position(|d| d.file() == Some(path))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Document> {

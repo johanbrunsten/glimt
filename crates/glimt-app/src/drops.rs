@@ -3,7 +3,7 @@
 //! (`windows_drop.rs`), or writes it where we say (`macos_open.rs`). It is
 //! then opened from memory and leaves nothing behind (D-029).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -70,9 +70,43 @@ pub fn shown_name(name: &str) -> String {
     }
 }
 
+/// Whether a file is in a folder where a mail program puts attachments for
+/// a while: Apple Mail drags such a file, and all of them open one on a
+/// double click. It is an attachment to the reader, and gone some day.
+pub fn is_temporary(path: &Path) -> bool {
+    // Split here, since the name may come from a file of another system.
+    let path = path.to_string_lossy().to_lowercase();
+    let mut folders: Vec<&str> = path.split(['/', '\\']).collect();
+    folders.pop();
+    let one = |name: &str| folders.contains(&name);
+    one("mail downloads")
+        || one("com.microsoft.outlook")
+        || one("content.outlook")
+        || folders.windows(2).any(|f| f == ["olk", "attachments"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_of_mail_programs_are_temporary() {
+        for path in [
+            "/Users/a/Library/Containers/com.apple.mail/Data/Library/Mail Downloads/6A28/b.pdf",
+            "/Users/a/Library/Containers/com.microsoft.Outlook/Data/tmp/b.pdf",
+            r"C:\Users\a\AppData\Local\Microsoft\Windows\INetCache\Content.Outlook\X1\b.pdf",
+            r"C:\Users\a\AppData\Local\Microsoft\Olk\Attachments\ooa-1\b.pdf",
+        ] {
+            assert!(is_temporary(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/Users/a/Downloads/b.pdf",
+            "/Users/a/Documents/Mail Downloads",
+            r"C:\Users\a\Attachments\b.pdf",
+        ] {
+            assert!(!is_temporary(Path::new(path)), "{path}");
+        }
+    }
 
     #[test]
     fn names_are_never_paths() {

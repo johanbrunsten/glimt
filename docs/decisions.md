@@ -466,6 +466,7 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Windows:** en egen mottagare (`windows_drop.rs`) ersätter winits, eftersom ett fönster bara kan ha en. Den tar sökvägar (`CF_HDROP`) först, annars namnlista och innehåll (`FileGroupDescriptorW`, `FileContents`) som ström eller minnesblock. Inget skrivs till disk.
 - **Innehållet läses på UI-tråden på Windows**, ett undantag från regeln att den aldrig blockeras: avsändaren får ta tillbaka innehållet när `Drop` har svarat.
 - **macOS:** Mail och andra program lämnar ett löfte om en fil (`NSFilePromiseReceiver`) och skriver den själva i en mapp som mottagaren anger. Det går inte att göra i minnet. **Användaren har godkänt** en privat tillfällig mapp (0700) som undantag från regeln att inget annat än inställningarna skrivs. Filen läses på en bakgrundstråd och mappen raderas direkt. Efter en krasch städas den vid nästa start.
+- **Apple Mail lämnar ingen utlovad fil utan en sökväg i sin egen mapp** (`Mail Downloads`), upptäckt vid prov. Filer i mejlprogrammens tillfälliga mappar räknas därför som bilagor (`drops::is_temporary`): gem, inte i Senaste, öppnas inte igen. Det gäller även när en bilaga öppnas med dubbelklick. Bara Apple Mails mapp är bekräftad; Outlooks kommer från känd dokumentation.
 - Tre metoder i winits fönsterdelegat kapslas in. winits egna anropas först, så vanliga filer fungerar som förut.
 - **Beroenden:** `windows`, `windows-core` och `block2` är nu direkta, men fanns redan i trädet via wgpu. Inga nya crates.
 
