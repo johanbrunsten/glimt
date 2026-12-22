@@ -118,7 +118,7 @@ fn check(error: *mut sys::mupdf_error_t) -> Result<(), EngineError> {
 /// A picture that is slow to unpack, as in scanned pages.
 ///
 /// MuPDF unpacks only the part of a picture that it draws, anew for each
-/// part. For JPEG that saves little: everything above the part must be read
+/// part. That saves little, since everything above the part must be read
 /// anyway. These pictures are therefore unpacked whole, once, and stay in
 /// MuPDF's cache for the other parts of the page (decision D-026).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,8 +129,12 @@ struct SlowPicture {
     colours: i64,
     /// Size on the page, in points.
     drawn: (f32, f32),
+    middle: (f32, f32),
     /// Bytes in the file.
     packed: usize,
+    /// Fax compression, common for drawings. Reading only as far as needed is
+    /// then the quickest way to a first view (D-027).
+    fax: bool,
 }
 
 /// Slow pictures of the pages in memory, in bytes as in the file.
@@ -151,9 +155,17 @@ impl SlowPictures {
         self.0.iter().map(|p| p.packed).sum()
     }
 
-    /// Whether one of them is unpacked whole when drawn at `scale`.
-    pub fn any_shared(&self, scale: f32) -> bool {
-        self.0.iter().any(|p| p.is_shared(scale))
+    /// Whether one of them should be unpacked whole to be drawn at `scale`.
+    pub fn any_shared(&self, scale: f32, first_view: bool) -> bool {
+        self.0
+            .iter()
+            .any(|p| p.is_shared(scale) && !(p.fax && first_view))
+    }
+
+    /// The middle of each picture that should be unpacked, in points.
+    pub fn middles(&self, scale: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let shared = self.0.iter().filter(move |p| p.is_shared(scale));
+        shared.map(|p| p.middle)
     }
 }
 
@@ -216,7 +228,9 @@ impl NativeDevice for Finder {
                 sys::fz_image_size(ctx, raw),
             )
         };
-        if i64::from(kind) != i64::from(sys::FZ_IMAGE_JPEG) {
+        let is = |other: i64| i64::from(kind) == other;
+        let fax = is(sys::FZ_IMAGE_FAX.into());
+        if !fax && !is(sys::FZ_IMAGE_JPEG.into()) {
             return;
         }
         let int = |v: u32| i32::try_from(v).unwrap_or(0);
@@ -225,7 +239,9 @@ impl NativeDevice for Finder {
             height: int(image.height()),
             colours: i64::from(image.n()),
             packed,
+            fax,
             drawn: (ctm.a.hypot(ctm.b), ctm.c.hypot(ctm.d)),
+            middle: (ctm.e + (ctm.a + ctm.c) / 2.0, ctm.f + (ctm.b + ctm.d) / 2.0),
         };
         // Those that are never unpacked whole need no attention.
         if (0..=6).any(|halvings| picture.fits(halvings)) && self.0.len() < 64 {
@@ -316,8 +332,9 @@ unsafe extern "C" fn choose_area(
 struct Drawing;
 
 impl Drawing {
-    fn of(pictures: &SlowPictures) -> Self {
-        DRAWING.with(|drawing| drawing.borrow_mut().clone_from(&pictures.0));
+    fn of(pictures: &SlowPictures, unpack: bool) -> Self {
+        let whole = pictures.0.iter().filter(|p| unpack || !p.fax).copied();
+        DRAWING.with(|drawing| *drawing.borrow_mut() = whole.collect());
         Self
     }
 }
@@ -347,10 +364,12 @@ impl Drop for Target {
 }
 
 /// Draws the part `area` of `list`, transformed by `ctm`, on white.
-/// `slow` is what [`slow_pictures`] found in it.
+/// `slow` is what [`slow_pictures`] found in it; with `unpack` all of those in
+/// `area` are unpacked whole, unless they already are.
 pub fn rasterize(
     list: &DisplayList,
     slow: &SlowPictures,
+    unpack: bool,
     ctm: &Matrix,
     area: PixelRect,
     cookie: &Cookie,
@@ -361,7 +380,7 @@ pub fn rasterize(
     let (right, bottom) = (int(area.x + area.width)?, int(area.y + area.height)?);
     let bytes = area.width as usize * area.height as usize * 4;
 
-    let _drawing = Drawing::of(slow);
+    let _drawing = Drawing::of(slow, unpack);
     let ctx = context();
     let rgb = Colorspace::device_rgb();
     let mut target = Target {
@@ -562,7 +581,9 @@ mod tests {
             height,
             colours,
             drawn: (595.0, 842.0),
+            middle: (297.5, 421.0),
             packed: 20 << 20,
+            fax: false,
         }
     }
 
@@ -583,10 +604,18 @@ mod tests {
         let unchanged = (1000, 1000, 1500, 1500);
         assert_eq!(asked(0), unchanged);
         {
-            let _drawing = Drawing::of(&SlowPictures::new(vec![picture(2480, 3508, 3)]));
+            let _drawing = Drawing::of(&SlowPictures::new(vec![picture(2480, 3508, 3)]), false);
             assert_eq!(asked(0), (0, 0, 2480, 3508));
             assert_eq!(asked(3), unchanged, "small once halved");
         }
+        let mut fax = picture(2480, 3508, 1);
+        fax.fax = true;
+        let fax = SlowPictures::new(vec![fax]);
+        for unpack in [false, true] {
+            let _drawing = Drawing::of(&fax, unpack);
+            assert_eq!(asked(0) == (0, 0, 2480, 3508), unpack);
+        }
+        assert!(fax.any_shared(4.0, false) && !fax.any_shared(4.0, true));
         assert_eq!(asked(0), unchanged);
     }
 

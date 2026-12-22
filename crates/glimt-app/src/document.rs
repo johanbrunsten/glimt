@@ -846,6 +846,7 @@ impl Document {
         } else if !steady || !sharp.is_empty() {
             Quality::Blurry
         } else {
+            self.worker.first_view_done();
             Quality::Sharp
         };
 

@@ -106,8 +106,9 @@ impl RenderJob {
 
     /// Whether other jobs may use the picture that this one unpacks. Not
     /// those that render the whole page in one piece, such as previews.
-    fn shares_picture(&self, page: &dyn PreparedPage) -> bool {
-        self.area != page.size().pixels(self.scale()) && page.shares_picture(self.scale())
+    fn shares_picture(&self, page: &dyn PreparedPage, first_view: bool) -> bool {
+        self.area != page.size().pixels(self.scale())
+            && page.shares_picture(self.scale(), first_view)
     }
 }
 
@@ -227,6 +228,8 @@ struct State {
     closed: bool,
     /// Not on screen.
     background: bool,
+    /// The reader has seen something sharp.
+    seen: bool,
     /// Pages whose pictures have been reported, or are about to be.
     pictured: HashSet<usize>,
     /// Counted in [`RENDERING`].
@@ -282,7 +285,7 @@ impl State {
                 return None;
             };
             let key = (job.page, job.scale);
-            let unpacks = self.unpacked != Some(key) && job.shares_picture(&**page);
+            let unpacks = self.unpacked != Some(key) && job.shares_picture(&**page, !self.seen);
             // One that was cancelled may still be about to finish this one.
             let under_way = |r: &Running| r.unpacks && (r.job.page, r.job.scale) == key;
             let wait = unpacks && (busy || self.running.iter().any(under_way));
@@ -593,6 +596,11 @@ impl DocumentWorker {
         state.count();
         drop(state);
         self.shared.document_work.notify_all();
+    }
+
+    /// To be called when everything on screen is sharp for the first time.
+    pub fn first_view_done(&self) {
+        self.shared.lock().seen = true;
     }
 
     /// Replaces the pages whose text is wanted, most urgent first. The text
@@ -997,7 +1005,12 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         drop(state);
 
         let t = Instant::now();
-        let result = guarded(|| page.render(job.scale(), job.area, &cancel));
+        let result = guarded(|| {
+            if unpacks {
+                page.unpack(job.scale(), &cancel)?;
+            }
+            page.render(job.scale(), job.area, &cancel)
+        });
         let took = t.elapsed();
         let pictures = first.then(|| guarded(|| page.pictures()).unwrap_or_default());
         // Before the lock: freeing a large page takes time.
