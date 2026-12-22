@@ -1,15 +1,17 @@
 //! The open documents and the row of tabs above them.
 
 use crate::document::Document;
-use crate::{strings, theme};
+use crate::{icons, strings, theme};
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align2, CursorIcon, FontId, Id, PointerButton, Rect, Sense,
-    Stroke, TextFormat,
+    self, pos2, text::LayoutJob, vec2, CursorIcon, FontId, Id, PointerButton, Rect, Sense,
+    TextFormat,
 };
 use std::path::Path;
 
 pub const HEIGHT: f32 = 34.0;
-const WIDEST: f32 = 220.0;
+const WIDEST: f32 = 240.0;
+/// Between two tabs.
+const SPACE: f32 = 4.0;
 const NARROWEST: f32 = 96.0;
 const CLOSE: f32 = 18.0;
 
@@ -20,6 +22,8 @@ pub struct Tabs {
     active: usize,
     /// Bring the active tab into view in the row.
     reveal: bool,
+    /// Where the first tab was last drawn.
+    first: Option<Rect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +151,18 @@ impl Tabs {
         }
     }
 
+    /// The width the row would like to have.
+    pub fn width(&self) -> f32 {
+        WIDEST * self.list.len() as f32
+    }
+
+    /// Where a tab was last drawn.
+    #[cfg(test)]
+    pub fn place(&self, number: usize) -> Rect {
+        let first = self.first.unwrap_or(Rect::NOTHING);
+        first.translate(vec2(first.width() * number as f32, 0.0))
+    }
+
     /// Shows the row. Returns what the reader did.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<TabAction> {
         let mut action = None;
@@ -162,6 +178,9 @@ impl Tabs {
                 for number in 0..count {
                     let min = row.min + vec2(width * number as f32, 0.0);
                     let rect = Rect::from_min_size(min, vec2(width, HEIGHT));
+                    if number == 0 {
+                        self.first = Some(rect);
+                    }
                     if let Some(a) = self.tab(ui, number, rect, row) {
                         action = Some(a);
                     }
@@ -207,37 +226,35 @@ impl Tabs {
         let hovered = ui.rect_contains_pointer(rect);
 
         let visuals = ui.visuals();
-        let accent = theme::accent(visuals);
         let (fill, color) = if active {
-            (visuals.panel_fill, visuals.strong_text_color())
+            (theme::tab(visuals), visuals.strong_text_color())
         } else if hovered {
             (visuals.widgets.hovered.weak_bg_fill, visuals.text_color())
         } else {
             (egui::Color32::TRANSPARENT, visuals.weak_text_color())
         };
-        let line = visuals.widgets.noninteractive.bg_stroke;
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(rect, 0.0, fill);
-        if active {
-            let top = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
-            painter.rect_filled(top, 0.0, accent);
-        }
-        painter.vline(rect.max.x - 0.5, rect.y_range().shrink(8.0), line);
+        let pill = Rect::from_min_max(rect.min, rect.max - vec2(SPACE, 0.0));
+        painter.rect_filled(pill, 9.0, fill);
         if response.has_focus() {
-            let stroke = Stroke::new(1.5, accent);
-            painter.rect_stroke(rect.shrink(2.0), 3.0, stroke, egui::StrokeKind::Inside);
+            icons::focus_ring(&painter, pill, visuals);
         }
 
-        let room = rect.width() - 12.0 - CLOSE - 10.0;
-        let format = TextFormat::simple(FontId::proportional(13.0), color);
+        let room = pill.width() - 12.0 - CLOSE - 12.0;
+        let family = if active {
+            egui::FontFamily::Name(crate::fonts::MEDIUM.into())
+        } else {
+            egui::FontFamily::Proportional
+        };
+        let format = TextFormat::simple(FontId::new(13.0, family), color);
         let mut job = LayoutJob::single_section(title, format);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let galley = painter.layout_job(job);
-        let y = rect.center().y - galley.size().y / 2.0;
-        painter.galley(pos2(rect.min.x + 12.0, y), galley, color);
+        let y = pill.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(pill.min.x + 12.0, y), galley, color);
 
         if active || hovered {
-            let center = pos2(rect.max.x - 6.0 - CLOSE / 2.0, rect.center().y);
+            let center = pos2(pill.max.x - 7.0 - CLOSE / 2.0, pill.center().y);
             let area = Rect::from_center_size(center, vec2(CLOSE, CLOSE));
             // A drag that passes over it is not a press on it.
             let close = ui.interact(area, id.with("close"), Sense::click());
@@ -245,11 +262,13 @@ impl Tabs {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, strings::CLOSE_TAB)
             });
             if close.hovered() {
-                let fill = ui.visuals().widgets.hovered.bg_fill;
-                painter.rect_filled(area, 4.0, fill);
+                let fill = ui.visuals().widgets.active.bg_fill;
+                painter.rect_filled(area, 5.0, fill);
             }
-            let font = FontId::proportional(15.0);
-            painter.text(center, Align2::CENTER_CENTER, "×", font, color);
+            if close.has_focus() {
+                icons::focus_ring(&painter, area, ui.visuals());
+            }
+            icons::cross(&painter, center, color);
             if close.clicked() {
                 action = Some(TabAction::Close(number));
             } else if close.is_pointer_button_down_on() {

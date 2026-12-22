@@ -2,6 +2,19 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
+## [Unreleased]
+
+### Nytt
+- Nytt utseende: flikarna och dokumentet på ett blad, sidopanelen bredvid, och knapparna för sida och zoom svävande över sidan.
+- Menyrad: högst upp på skärmen på macOS och högst upp i fönstret på Windows.
+- Startvyn visar var du var i det senaste dokumentet och vilken mapp filerna ligger i.
+- Knappar för nästa och föregående sida.
+
+### Ändrat
+- Nya färger: varmt grått och bärnsten i ljust läge, grafit och bärnsten i mörkt.
+- Miniatyrerna ligger en i bredd, så att sidopanelen tar mindre plats.
+- "Anpassa sida" lämnar plats för de svävande knapparna.
+
 ## [0.1.2] - 2026-12-22
 
 ### Ändrat

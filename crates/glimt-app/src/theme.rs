@@ -1,15 +1,23 @@
-//! The interface's colours in light and dark. Graphite and off-white, with
-//! one warm accent. The tests hold them to WCAG AA.
+//! The interface's colours in light and dark. Warm grey and graphite, with
+//! amber as the accent in both (decision D-028). The tests hold them to WCAG AA.
 
 use eframe::egui::{style::WidgetVisuals, Color32, Context, CornerRadius, Stroke, Theme, Visuals};
 
 struct Palette {
-    /// Toolbar, side panel and the space around pages.
-    base: Color32,
-    /// The row of tabs, behind the active one.
+    /// The side panel, and what is behind the document's sheet.
+    side: Color32,
+    /// The sheet with the tabs and the document, and the start view.
+    surface: Color32,
+    /// Around pages.
+    canvas: Color32,
+    /// Behind a group of choices.
     sunken: Color32,
+    /// The one chosen in such a group.
+    raised_choice: Color32,
+    /// The active tab.
+    tab: Color32,
     field: Color32,
-    /// Dialogs and menus.
+    /// Dialogs, menus and the controls that float over pages.
     raised: Color32,
     text: Color32,
     strong: Color32,
@@ -18,48 +26,60 @@ struct Palette {
     button: Color32,
     hover: Color32,
     press: Color32,
-    /// Lines and marks in the accent colour.
+    /// Lines, marks and icons in the accent colour.
     accent: Color32,
     /// Behind text that is chosen.
     chosen: Color32,
     error: Color32,
 }
 
+/// The one button that matters most, with [`ON_PRIMARY`] on it.
+pub const PRIMARY: Color32 = rgb(0xF0AE4A);
+pub const ON_PRIMARY: Color32 = rgb(0x16181B);
+
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 const LIGHT: Palette = Palette {
-    base: rgb(0xF7F7F5),
-    sunken: rgb(0xEAEAE6),
+    side: rgb(0xF1F0ED),
+    surface: rgb(0xFFFFFF),
+    canvas: rgb(0xF8F7F5),
+    sunken: rgb(0xE2E0DB),
+    raised_choice: rgb(0xFFFFFF),
+    tab: rgb(0xFBE6C2),
     field: rgb(0xFFFFFF),
     raised: rgb(0xFFFFFF),
     text: rgb(0x2E3136),
     strong: rgb(0x16181B),
-    weak: rgb(0x5C6067),
-    line: rgb(0xD6D6D1),
-    button: rgb(0xE6E6E2),
-    hover: rgb(0xDCDCD7),
-    press: rgb(0xD0D0CA),
-    accent: rgb(0xA86200),
-    chosen: rgb(0xF2CF95),
+    weak: rgb(0x5A5E65),
+    line: rgb(0xDEDBD5),
+    button: rgb(0xEAE8E3),
+    hover: rgb(0xE6E3DD),
+    press: rgb(0xD9D6CF),
+    accent: rgb(0x945500),
+    chosen: rgb(0xFBE6C2),
     error: rgb(0xB3261E),
 };
 
 const DARK: Palette = Palette {
-    base: rgb(0x222429),
+    side: rgb(0x26292E),
+    surface: rgb(0x1C1E22),
+    canvas: rgb(0x34373D),
     sunken: rgb(0x17181B),
+    raised_choice: rgb(0x43474F),
+    tab: rgb(0x43474F),
     field: rgb(0x17181B),
-    raised: rgb(0x2A2D32),
-    text: rgb(0xD6D8DC),
+    raised: rgb(0x26292E),
+    text: rgb(0xE4E6E9),
     strong: rgb(0xF5F5F4),
-    weak: rgb(0xA3A7AF),
+    weak: rgb(0xB3B7BE),
     line: rgb(0x3A3E45),
-    button: rgb(0x33363D),
-    hover: rgb(0x3D4149),
-    press: rgb(0x484D56),
-    accent: rgb(0xE8A33D),
-    chosen: rgb(0x6E4B15),
+    button: rgb(0x3A3E45),
+    hover: rgb(0x43474F),
+    press: rgb(0x4F545D),
+    accent: rgb(0xF0AE4A),
+    chosen: rgb(0x4A3A1E),
     error: rgb(0xF2857C),
 };
 
@@ -76,10 +96,25 @@ pub fn accent(visuals: &Visuals) -> Color32 {
     palette(visuals.dark_mode).accent
 }
 
-/// Behind the row of tabs.
-pub fn sunken(visuals: &Visuals) -> Color32 {
-    palette(visuals.dark_mode).sunken
+/// Gives check boxes and the like an edge that shows on any ground.
+pub fn outline_choices(ui: &mut eframe::egui::Ui) {
+    let visuals = ui.visuals_mut();
+    let edge = visuals.weak_text_color();
+    let widget = &mut visuals.widgets.inactive;
+    widget.bg_fill = visuals.extreme_bg_color;
+    widget.bg_stroke = Stroke::new(1.0, edge);
 }
+
+macro_rules! colours {
+    ($($(#[$doc:meta])* $name:ident),*) => {$(
+        $(#[$doc])*
+        pub fn $name(visuals: &Visuals) -> Color32 {
+            palette(visuals.dark_mode).$name
+        }
+    )*};
+}
+
+colours!(side, surface, canvas, sunken, raised_choice, tab, raised);
 
 pub fn install(ctx: &Context) {
     for theme in [Theme::Light, Theme::Dark] {
@@ -99,8 +134,10 @@ fn visuals(dark: bool) -> Visuals {
     } else {
         Visuals::light()
     };
-    v.panel_fill = p.base;
+    v.panel_fill = p.surface;
     v.window_fill = p.raised;
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(9);
     v.window_stroke = Stroke::new(1.0, p.line);
     v.extreme_bg_color = p.field;
     v.faint_bg_color = p.sunken;
@@ -115,11 +152,11 @@ fn visuals(dark: bool) -> Visuals {
         bg_fill: fill,
         weak_bg_fill: fill,
         bg_stroke: Stroke::new(1.0, border),
-        corner_radius: CornerRadius::same(5),
+        corner_radius: CornerRadius::same(7),
         fg_stroke: Stroke::new(1.0, text),
         expansion: 0.0,
     };
-    v.widgets.noninteractive = widget(p.base, p.line, p.text);
+    v.widgets.noninteractive = widget(p.surface, p.line, p.text);
     v.widgets.inactive = widget(p.button, Color32::TRANSPARENT, p.text);
     v.widgets.hovered = widget(p.hover, p.line, p.strong);
     v.widgets.active = widget(p.press, p.accent, p.strong);
@@ -153,7 +190,7 @@ mod tests {
     fn text_and_marks_meet_wcag_aa() {
         assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
         for p in [&LIGHT, &DARK] {
-            for under in [p.base, p.sunken, p.field, p.raised] {
+            for under in [p.side, p.surface, p.sunken, p.field, p.raised] {
                 for text in [p.text, p.strong, p.weak, p.error] {
                     let c = contrast(text, under);
                     assert!(c >= 4.5, "{text:?} on {under:?}: {c:.2}");
@@ -161,11 +198,14 @@ mod tests {
                 let c = contrast(p.accent, under);
                 assert!(c >= 3.0, "accent on {under:?}: {c:.2}");
             }
-            for under in [p.button, p.hover, p.press, p.chosen] {
+            for under in [p.button, p.hover, p.press, p.chosen, p.tab, p.raised_choice] {
                 let c = contrast(p.strong, under);
                 assert!(c >= 4.5, "strong on {under:?}: {c:.2}");
             }
             assert!(contrast(p.text, p.button) >= 4.5);
+            assert!(contrast(p.weak, p.chosen) >= 4.5);
+            assert!(contrast(p.accent, p.chosen) >= 4.5);
+            assert!(contrast(ON_PRIMARY, PRIMARY) >= 4.5);
         }
     }
 }

@@ -2,9 +2,11 @@
 //! the background and shows the document with its toolbar.
 
 use crate::clipboard::Clipboard;
+use crate::commands::{self, Command, Item, Status};
 use crate::dialog::FileDialog;
 use crate::document::Document;
 use crate::external::{self, Address};
+use crate::icons::{self, Icon};
 use crate::look::{Look, PageMode};
 use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
 use crate::panel::{self, Panel};
@@ -14,61 +16,25 @@ use crate::tabs::{self, TabAction, Tabs};
 use crate::view::{Fit, ACTUAL_SIZE};
 use crate::{fonts, strings, theme};
 use eframe::egui::{
-    self, Align, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText, Stroke,
-    StrokeKind, ThemePreference, ViewportCommand,
+    self, Align, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText, Sense,
+    Stroke, StrokeKind, ThemePreference, ViewportCommand,
 };
 use glimt_core::EngineError;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const OPEN_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
-/// The first is shown in the tooltip. On many keyboards "+" is a shifted "=".
-const ZOOM_IN: [KeyboardShortcut; 2] = [
-    KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus),
-    KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals),
-];
-// As in Adobe Reader and others.
-const FIT_PAGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
-const ACTUAL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
-const FIT_WIDTH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
-/// Cmd+G is "next hit" on macOS.
-const GO_TO_PAGE: KeyboardShortcut = KeyboardShortcut::new(
-    if cfg!(target_os = "macos") {
-        Modifiers::COMMAND.plus(Modifiers::ALT)
-    } else {
-        Modifiers::COMMAND
-    },
-    Key::G,
-);
-const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
-const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
-/// Besides Enter and Shift+Enter in the search field.
-const NEXT_HIT: KeyboardShortcut = if cfg!(target_os = "macos") {
-    KeyboardShortcut::new(Modifiers::COMMAND, Key::G)
-} else {
-    KeyboardShortcut::new(Modifiers::NONE, Key::F3)
-};
-const PREVIOUS_HIT: KeyboardShortcut = KeyboardShortcut::new(
-    NEXT_HIT.modifiers.plus(Modifiers::SHIFT),
-    NEXT_HIT.logical_key,
-);
-const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
-const PANEL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
-const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
-/// Ctrl also on macOS, where Cmd+Tab belongs to the system. The second pair
-/// is macOS's own.
-const NEXT_TAB: [KeyboardShortcut; 2] = [
-    KeyboardShortcut::new(Modifiers::CTRL, Key::Tab),
-    KeyboardShortcut::new(MAC_CMD_SHIFT, Key::CloseBracket),
-];
-const PREVIOUS_TAB: [KeyboardShortcut; 2] = [
-    KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Tab),
-    KeyboardShortcut::new(MAC_CMD_SHIFT, Key::OpenBracket),
-];
-const MAC_CMD_SHIFT: Modifiers = Modifiers::MAC_CMD.plus(Modifiers::SHIFT);
+/// The row with the tabs, above the pages.
+const BAR: f32 = 48.0;
+/// The menu bar in the window, on Windows.
+const MENU_BAR: f32 = 28.0;
+/// Between the sheet with the document and the top of the window, when the
+/// side panel is beside it.
+const SHEET_TOP: f32 = 8.0;
+const SHEET_CORNER: u8 = 14;
+/// Around the controls that float over the pages.
+const FLOAT: f32 = 12.0;
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
 const OPENING_NOTICE_DELAY: Duration = Duration::from_millis(250);
 /// If Glimt crashes sooner than this after reopening its tabs, it does not
@@ -99,6 +65,9 @@ pub struct LaunchOptions {
     pub measure_tabs: bool,
     /// Show this panel from the start (smoke tests).
     pub smoke_panel: Option<String>,
+    /// Show the menu bar in the window, or press a key through the system's
+    /// (smoke tests).
+    pub smoke_menu: Option<String>,
     /// Use this theme or page mode (smoke tests).
     pub smoke_look: Option<String>,
     pub files: Vec<PathBuf>,
@@ -177,6 +146,10 @@ pub struct GlimtApp {
     focus_page_input: bool,
     /// Every path received, for smoke tests.
     received: Vec<PathBuf>,
+    /// Whether the menu bar is in the window and not the system's.
+    menu_in_window: bool,
+    /// Keys to pretend were pressed, from a menu to a text field.
+    inject: Vec<egui::Event>,
 }
 
 impl GlimtApp {
@@ -237,6 +210,12 @@ impl GlimtApp {
             page_input: None,
             focus_page_input: false,
             received: Vec::new(),
+            menu_in_window: cfg!(not(target_os = "macos"))
+                || opts
+                    .smoke_menu
+                    .as_deref()
+                    .is_some_and(|m| m == "window" || m.starts_with("click:")),
+            inject: Vec::new(),
             opts,
         };
         match (app.opts.measure_open, files.first()) {
@@ -465,6 +444,8 @@ impl GlimtApp {
             }
         }
 
+        self.smoke_input(ctx);
+
         if self.painted_in_frame.is_some_and(|n| n < self.frames) {
             self.painted_in_frame = None;
             if let Some(doc) = self.tabs.current() {
@@ -507,179 +488,290 @@ impl GlimtApp {
         }
     }
 
-    /// Shortcuts that work on the open document.
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
-        // With Shift first: the others accept it too.
-        if PREVIOUS_TAB.iter().any(pressed) {
-            self.tabs.step(false);
-            self.tab_changed(ctx);
-        } else if NEXT_TAB.iter().any(pressed) {
-            self.tabs.step(true);
-            self.tab_changed(ctx);
+    /// Presses what a smoke test asks for, once the window has settled.
+    fn smoke_input(&mut self, ctx: &egui::Context) {
+        const SETTLED: u64 = 40;
+        let Some(what) = self.opts.smoke_menu.as_deref() else {
+            return;
+        };
+        if self.frames < SETTLED {
+            ctx.request_repaint();
         }
-        if pressed(&CLOSE_TAB) {
-            if self.tabs.len() == 0 {
+        if self.frames != SETTLED {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(key) = what.strip_prefix("key:").and_then(|k| k.chars().next()) {
+            crate::macos_open::press_key(key);
+        }
+        let at = what
+            .strip_prefix("click:")
+            .and_then(|at| at.split_once(','));
+        if let Some((Ok(x), Ok(y))) = at.map(|(x, y)| (x.parse(), y.parse())) {
+            let pos = egui::pos2(x, y);
+            self.inject.push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                self.inject.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+    }
+
+    /// What is possible now, for the menus and the shortcuts.
+    fn status(&self, modal_open: bool, typing: bool) -> Status {
+        let doc = self.tabs.current();
+        let state = &self.store.state;
+        let mut status = Status::default();
+        for command in commands::ALL {
+            let enabled = match command {
+                Command::Copy | Command::SelectAll if typing => true,
+                _ if modal_open => false,
+                Command::Copy => doc.is_some_and(|d| d.selection.is_some()),
+                Command::NextHit | Command::PreviousHit => doc.is_some_and(|d| d.search.open),
+                Command::NextTab | Command::PreviousTab => self.tabs.len() > 1,
+                Command::SelectAll
+                | Command::Search
+                | Command::Panel
+                | Command::ZoomIn
+                | Command::ZoomOut
+                | Command::ActualSize
+                | Command::FitWidth
+                | Command::FitPage
+                | Command::GoToPage => doc.is_some(),
+                _ => true,
+            };
+            let fit = doc.and_then(|d| d.view.as_ref()).map(|v| v.fit());
+            let checked = match command {
+                Command::Panel => self.panel.is_some() && doc.is_some(),
+                Command::FitWidth => fit == Some(Fit::Width),
+                Command::FitPage => fit == Some(Fit::Page),
+                Command::PagesAuto => state.pages.is_none(),
+                Command::PagesNormal => state.pages == Some(PageMode::Normal),
+                Command::PagesInverted => state.pages == Some(PageMode::Inverted),
+                Command::PagesSepia => state.pages == Some(PageMode::Sepia),
+                Command::ThemeSystem => state.theme == ThemePreference::System,
+                Command::ThemeLight => state.theme == ThemePreference::Light,
+                Command::ThemeDark => state.theme == ThemePreference::Dark,
+                Command::ShowRecent => state.show_recent,
+                _ => false,
+            };
+            status.enabled |= u64::from(enabled) << command.tag();
+            status.checked |= u64::from(checked) << command.tag();
+        }
+        for number in 0..state.recent.len() {
+            let tag = Command::Recent(number).tag();
+            status.enabled |= u64::from(!modal_open) << tag;
+        }
+        status
+    }
+
+    /// Does what a menu, a button or a shortcut says.
+    fn run(&mut self, command: Command, ctx: &egui::Context, frame: &eframe::Frame) {
+        let set_pages = |app: &mut Self, mode| app.store.state.pages = mode;
+        let set_theme = |app: &mut Self, theme| {
+            app.store.state.theme = theme;
+            ctx.set_theme(theme);
+        };
+        match command {
+            Command::Open => self.dialog.open(frame, ctx),
+            Command::Recent(number) => {
+                if let Some(path) = self.store.state.recent.get(number) {
+                    self.receive(vec![path.into()], ctx);
+                }
+            }
+            Command::CloseTab if self.tabs.len() == 0 => {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
-            } else {
+            }
+            Command::CloseTab => {
                 self.tab_action(TabAction::Close(self.tabs.active()), ctx);
             }
-        }
-        if self.tabs.len() > 0 {
-            if pressed(&PANEL) {
-                self.toggle_panel();
+            Command::NextTab | Command::PreviousTab => {
+                self.tabs.step(command == Command::NextTab);
+                self.tab_changed(ctx);
             }
-            if pressed(&SEARCH) {
-                self.set_panel(Some(Panel::Search));
+            Command::Panel => self.toggle_panel(),
+            Command::Search => self.set_panel(Some(Panel::Search)),
+            Command::GoToPage => self.focus_page_input = true,
+            Command::Help => self.help = true,
+            Command::PagesAuto => set_pages(self, None),
+            Command::PagesNormal => set_pages(self, Some(PageMode::Normal)),
+            Command::PagesInverted => set_pages(self, Some(PageMode::Inverted)),
+            Command::PagesSepia => set_pages(self, Some(PageMode::Sepia)),
+            Command::ThemeSystem => set_theme(self, ThemePreference::System),
+            Command::ThemeLight => set_theme(self, ThemePreference::Light),
+            Command::ThemeDark => set_theme(self, ThemePreference::Dark),
+            Command::ShowRecent => {
+                let show = !self.store.state.show_recent;
+                self.store.show_recent(show);
             }
+            // To whatever has the keyboard: a text field or the document.
+            Command::Copy => self.inject.push(egui::Event::Copy),
+            Command::SelectAll if ctx.egui_wants_keyboard_input() => {
+                for shortcut in command.shortcuts() {
+                    self.inject.push(egui::Event::Key {
+                        key: shortcut.logical_key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers {
+                            command: true,
+                            ..shortcut.modifiers
+                        },
+                    });
+                }
+            }
+            _ => self.run_on_document(command),
         }
-        let searching = self.tabs.current().is_some_and(|d| d.search.open);
-        if searching && pressed(&CLOSE) {
-            self.close_search();
-        }
-        let typing = ctx.egui_wants_keyboard_input();
+        ctx.request_repaint();
+    }
+
+    fn run_on_document(&mut self, command: Command) {
         let Some(doc) = self.tabs.current_mut() else {
             return;
         };
-        if !typing {
-            if pressed(&SELECT_ALL) {
-                doc.select_all();
-            }
-            if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
-                doc.copy(ctx);
-            }
-            if doc.selection.is_some() && pressed(&CLOSE) {
-                doc.selection = None;
-            }
-        }
-        if pressed(&GO_TO_PAGE) {
-            self.focus_page_input = true;
-        }
-        if doc.search.open {
-            // The one with Shift first: the other accepts it too.
-            if pressed(&PREVIOUS_HIT) {
-                doc.search_action(Action::Previous);
-            } else if pressed(&NEXT_HIT) {
-                doc.search_action(Action::Next);
-            }
-        }
-        if ZOOM_IN.iter().any(pressed) {
-            doc.zoom_step(true);
-        }
-        if pressed(&ZOOM_OUT) {
-            doc.zoom_step(false);
-        }
-        if pressed(&FIT_PAGE) {
-            doc.set_fit(Fit::Page);
-        }
-        if pressed(&FIT_WIDTH) {
-            doc.set_fit(Fit::Width);
-        }
-        if pressed(&ACTUAL) {
-            doc.zoom_to_actual_size();
+        match command {
+            Command::SelectAll => doc.select_all(),
+            Command::NextHit => doc.search_action(Action::Next),
+            Command::PreviousHit => doc.search_action(Action::Previous),
+            Command::ZoomIn => doc.zoom_step(true),
+            Command::ZoomOut => doc.zoom_step(false),
+            Command::FitPage => doc.set_fit(Fit::Page),
+            Command::FitWidth => doc.set_fit(Fit::Width),
+            Command::ActualSize => doc.zoom_to_actual_size(),
+            _ => {}
         }
     }
 
-    fn tab_row(&mut self, ui: &mut egui::Ui) {
-        if self.tabs.len() == 0 {
+    fn shortcuts(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        let typing = ctx.egui_wants_keyboard_input();
+        let status = self.status(false, typing);
+        for command in commands::ALL {
+            // These belong to the text field while there is one.
+            let elsewhere = match command {
+                Command::Copy => true,
+                Command::SelectAll => typing,
+                _ => false,
+            };
+            if !elsewhere && status.is_enabled(command) && command.shortcuts().iter().any(pressed) {
+                self.run(command, ctx, frame);
+            }
+        }
+        if self.tabs.current().is_some_and(|d| d.search.open) && pressed(&CLOSE) {
+            self.close_search();
+        }
+        let Some(doc) = self.tabs.current_mut().filter(|_| !typing) else {
             return;
+        };
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            doc.copy(ctx);
         }
-        let ctx = ui.ctx().clone();
-        let fill = theme::sunken(ui.visuals());
-        let action = egui::Panel::top("tabs")
-            .exact_size(tabs::HEIGHT)
-            .frame(egui::Frame::new().fill(fill))
-            .show(ui, |ui| self.tabs.show(ui))
-            .inner;
-        if let Some(action) = action {
-            self.tab_action(action, &ctx);
+        if doc.selection.is_some() && pressed(&CLOSE) {
+            doc.selection = None;
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        egui::Panel::top("toolbar").exact_size(40.0).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let button = ui
-                    .button(strings::OPEN_BUTTON)
-                    .on_hover_text(ctx.format_shortcut(&OPEN_SHORTCUT));
-                if button.clicked() {
-                    self.dialog.open(frame, &ctx);
-                }
-                if self.tabs.len() > 0 {
-                    // Pages, contents and search share the panel and the button.
-                    let button = ui
-                        .selectable_label(self.panel.is_some(), strings::PANEL)
-                        .on_hover_text(ctx.format_shortcut(&PANEL));
-                    if button.clicked() {
-                        self.toggle_panel();
+    /// The menu bar in the window. Returns what was chosen.
+    fn menu_bar(&self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
+        let mut chosen = None;
+        let fill = theme::side(ui.visuals());
+        egui::Panel::top("menu")
+            .exact_size(MENU_BAR)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(fill)
+                    .inner_margin(egui::Margin::symmetric(6, 0)),
+            )
+            .show(ui, |ui| {
+                ui.add_space((MENU_BAR - ui.spacing().interact_size.y) / 2.0);
+                egui::MenuBar::new().ui(ui, |ui| {
+                    for (name, items) in commands::MENUS {
+                        ui.menu_button(*name, |ui| {
+                            menu_items(ui, items, status, &self.store.state.recent, &mut chosen);
+                        });
                     }
-                }
-                self.look_menu(ui);
-                let button = ui.button("?").on_hover_text(strings::with_shortcut(
-                    strings::HELP,
-                    &ctx.format_shortcut(&HELP),
-                ));
-                if button.clicked() {
-                    self.help = true;
-                }
-                if self.tabs.len() > 0 {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.document_controls(ui);
-                    });
+                });
+            });
+        chosen
+    }
+
+    /// The row above the pages: panel, tabs, search and look.
+    fn bar(&mut self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
+        let mut chosen = None;
+        let ctx = ui.ctx().clone();
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal_centered(|ui| {
+            ui.add_space(FLOAT);
+            let panel = Command::Panel;
+            if command_button(ui, Icon::Panel, panel, status).clicked() {
+                chosen = Some(panel);
+            }
+            // Room for three buttons after the tabs.
+            let room = ui.available_width() - 3.0 * (icons::BUTTON + 6.0) - FLOAT;
+            let size = egui::vec2(self.tabs.width().min(room), tabs::HEIGHT);
+            let action = ui
+                .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_size(size);
+                    self.tabs.show(ui)
+                })
+                .inner;
+            if let Some(action) = action {
+                self.tab_action(action, &ctx);
+            }
+            if command_button(ui, Icon::Plus, Command::Open, status).clicked() {
+                chosen = Some(Command::Open);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(FLOAT);
+                let look = icons::button(ui, Icon::Look, strings::LOOK, false, true);
+                egui::Popup::menu(&look)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .show(|ui| menu_items(ui, commands::LOOK, status, &[], &mut chosen));
+                look.on_hover_text(strings::LOOK);
+                let searching = self.panel == Some(Panel::Search);
+                let hint = hint(ui, Command::Search);
+                let search = icons::button(ui, Icon::Search, strings::SEARCH, searching, true);
+                if search.on_hover_text(hint).clicked() {
+                    if searching {
+                        self.close_search();
+                    } else {
+                        chosen = Some(Command::Search);
+                    }
                 }
             });
         });
-    }
-
-    /// Theme and page mode.
-    fn look_menu(&mut self, ui: &mut egui::Ui) {
-        let store = &mut self.store;
-        ui.menu_button(strings::LOOK, |ui| {
-            let state = &mut store.state;
-            ui.set_min_width(170.0);
-            ui.label(RichText::new(strings::PAGE_MODE).weak());
-            for (mode, text) in [
-                (None, strings::MODE_AUTO),
-                (Some(PageMode::Normal), strings::MODE_NORMAL),
-                (Some(PageMode::Inverted), strings::MODE_INVERTED),
-                (Some(PageMode::Sepia), strings::MODE_SEPIA),
-            ] {
-                let choice = ui.radio_value(&mut state.pages, mode, text);
-                if mode.is_none() {
-                    choice.on_hover_text(strings::MODE_AUTO_HINT);
-                }
-            }
-            ui.separator();
-            ui.label(RichText::new(strings::THEME).weak());
-            for (theme, text) in [
-                (ThemePreference::System, strings::THEME_SYSTEM),
-                (ThemePreference::Light, strings::THEME_LIGHT),
-                (ThemePreference::Dark, strings::THEME_DARK),
-            ] {
-                if ui.radio_value(&mut state.theme, theme, text).changed() {
-                    ui.ctx().set_theme(theme);
-                }
-            }
-            ui.separator();
-            let mut show = state.show_recent;
-            let choice = ui.checkbox(&mut show, strings::SHOW_RECENT);
-            if choice.on_hover_text(strings::SHOW_RECENT_HINT).changed() {
-                store.show_recent(show);
-            }
-        });
+        chosen
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
-        let (Some(shown), Some(doc)) = (self.panel, self.tabs.current_mut()) else {
-            return;
-        };
-        let at = doc.view.as_ref().map(|v| (doc.id, v.current_page()));
+        let Some(shown) = self.panel else { return };
+        let at = self.tabs.current().and_then(|doc| {
+            let view = doc.view.as_ref()?;
+            Some((doc.id, view.current_page()))
+        });
         let follow = std::mem::replace(&mut self.followed, at) != at;
+        let fill = theme::side(ui.visuals());
+        let margin = egui::Margin {
+            left: 12,
+            right: 12,
+            top: 12,
+            bottom: 0,
+        };
         let choice = egui::Panel::left("side")
-            .exact_size(panel::WIDTH)
+            .exact_size(shown.width())
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(fill).inner_margin(margin))
             .show(ui, |ui| {
                 let choice = panel::header(ui, shown);
+                // The first document gets its place before it is ready.
+                let Some(doc) = self.tabs.current_mut() else {
+                    return choice;
+                };
                 match shown {
                     Panel::Pages => {
                         if panel::pages(ui, doc, &self.look, follow) {
@@ -698,86 +790,159 @@ impl GlimtApp {
                 choice
             })
             .inner;
-        if let Some(panel) = choice {
-            self.set_panel(panel);
+        if choice.is_some() {
+            self.set_panel(choice);
         }
     }
 
-    /// Page number, fit and zoom, from the right; then the name in the space
-    /// that is left.
-    fn document_controls(&mut self, ui: &mut egui::Ui) {
-        self.page_field(ui);
-        let Some(doc) = self.tabs.current_mut() else {
-            return;
-        };
-        let Some(view) = &doc.view else { return };
-        let (fit, zoom) = (view.fit(), view.zoom() / ACTUAL_SIZE);
-        let hint = |ui: &egui::Ui, text: &str, shortcut: &KeyboardShortcut| {
-            strings::with_shortcut(text, &ui.ctx().format_shortcut(shortcut))
-        };
-        ui.add_space(12.0);
-        // In a narrow window the shortcuts remain.
-        let fits = [
-            (Fit::Page, strings::FIT_PAGE, &FIT_PAGE),
-            (Fit::Width, strings::FIT_WIDTH, &FIT_WIDTH),
-        ];
-        let shown = if ui.available_width() < 400.0 { 0 } else { 2 };
-        for (mode, text, shortcut) in fits.into_iter().take(shown) {
-            let button = ui
-                .selectable_label(fit == mode, text)
-                .on_hover_text(hint(ui, text, shortcut));
-            if button.clicked() {
-                doc.set_fit(mode);
+    /// The sheet with the tabs and the document.
+    fn sheet(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &eframe::Frame,
+        modal_open: bool,
+        status: Status,
+    ) -> Option<Command> {
+        let mut area = ui.max_rect();
+        let visuals = ui.visuals();
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        let mut corners = egui::CornerRadius::ZERO;
+        if self.panel.is_some() {
+            area.min.y += SHEET_TOP;
+            corners.nw = SHEET_CORNER;
+        }
+        let painter = ui.painter();
+        painter.rect(
+            area,
+            corners,
+            theme::surface(visuals),
+            line,
+            StrokeKind::Outside,
+        );
+        let (bar, pages) = area.split_top_bottom_at_y(area.min.y + BAR);
+        painter.rect_filled(pages, 0.0, theme::canvas(visuals));
+        painter.hline(pages.x_range(), pages.min.y, line);
+        let chosen = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                self.bar(ui, status)
+            })
+            .inner;
+        let floating = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(pages), |ui| {
+                self.content(ui, frame, modal_open);
+                self.floating(ui, pages, status)
+            })
+            .inner;
+        chosen.or(floating)
+    }
+
+    /// Page number, fit and zoom, over the lower corners of the pages.
+    fn floating(&mut self, ui: &mut egui::Ui, area: egui::Rect, status: Status) -> Option<Command> {
+        let view = self.tabs.current()?.view.as_ref()?;
+        let (page, count, zoom) = (view.current_page(), view.page_count(), view.zoom());
+        let mut chosen = None;
+        const PAD: f32 = 4.0;
+        const FIELD: f32 = 40.0;
+        const PERCENT: f32 = 58.0;
+        let height = icons::BUTTON + 2.0 * PAD;
+
+        let of = ui.painter().layout_no_wrap(
+            strings::of_pages(count),
+            FontId::proportional(13.0),
+            ui.visuals().weak_text_color(),
+        );
+        let width = 2.0 * icons::BUTTON + FIELD + of.size().x + 12.0 + 2.0 * PAD;
+        let corner = area.left_bottom() + egui::vec2(FLOAT, -FLOAT - height);
+        let left = egui::Rect::from_min_size(corner, egui::vec2(width, height));
+        let mut go = None;
+        float(ui, "page", left, |ui| {
+            if icons::button(ui, Icon::Left, strings::PREVIOUS_PAGE, false, page > 0)
+                .on_hover_text(strings::PREVIOUS_PAGE)
+                .clicked()
+            {
+                go = Some(page - 1);
             }
+            self.page_field(ui, FIELD);
+            ui.add_space(4.0);
+            ui.label(of);
+            ui.add_space(8.0);
+            let more = page + 1 < count;
+            if icons::button(ui, Icon::Right, strings::NEXT_PAGE, false, more)
+                .on_hover_text(strings::NEXT_PAGE)
+                .clicked()
+            {
+                go = Some(page + 1);
+            }
+        });
+        if let (Some(page), Some(doc)) = (go, self.tabs.current_mut()) {
+            doc.go_to_page(page);
         }
-        ui.add_space(12.0);
-        let square = egui::vec2(24.0, 24.0);
-        let larger = ui
-            .add(egui::Button::new("+").min_size(square))
-            .on_hover_text(hint(ui, strings::ZOOM_IN, &ZOOM_IN[0]));
-        let actual = ui
-            .add_sized(
-                [56.0, 24.0],
-                egui::Button::new(strings::percent(zoom)).frame(false),
-            )
-            .on_hover_text(hint(ui, strings::ZOOM_ACTUAL, &ACTUAL));
-        let smaller = ui
-            .add(egui::Button::new("−").min_size(square))
-            .on_hover_text(hint(ui, strings::ZOOM_OUT, &ZOOM_OUT));
-        if larger.clicked() {
-            doc.zoom_step(true);
+
+        // In a narrow window the menus and shortcuts remain for the fits.
+        let zoom_width = 2.0 * icons::BUTTON + PERCENT + 2.0 * PAD;
+        let fits_width = 2.0 * icons::BUTTON + 9.0;
+        let room = area.max.x - left.max.x - 2.0 * FLOAT - 8.0;
+        let fits = room >= zoom_width + fits_width;
+        if room < zoom_width {
+            return chosen;
         }
-        if smaller.clicked() {
-            doc.zoom_step(false);
-        }
-        if actual.clicked() {
-            doc.zoom_to_actual_size();
-        }
+        let width = zoom_width + if fits { fits_width } else { 0.0 };
+        let corner = area.right_bottom() - egui::vec2(FLOAT + width, FLOAT + height);
+        let right = egui::Rect::from_min_size(corner, egui::vec2(width, height));
+        float(ui, "zoom", right, |ui| {
+            let mut button = |ui: &mut egui::Ui, icon, command| {
+                if command_button(ui, icon, command, status).clicked() {
+                    chosen = Some(command);
+                }
+            };
+            if fits {
+                button(ui, Icon::FitPage, Command::FitPage);
+                button(ui, Icon::FitWidth, Command::FitWidth);
+                let (gap, _) = ui.allocate_exact_size(egui::vec2(9.0, 18.0), Sense::empty());
+                let line = ui.visuals().widgets.noninteractive.bg_stroke;
+                ui.painter().vline(gap.center().x, gap.y_range(), line);
+            }
+            button(ui, Icon::Minus, Command::ZoomOut);
+            let percent = egui::Button::new(strings::percent(zoom / ACTUAL_SIZE)).frame(false);
+            let size = egui::vec2(PERCENT, icons::BUTTON);
+            let percent = ui.add_sized(size, percent);
+            if percent
+                .on_hover_text(hint(ui, Command::ActualSize))
+                .clicked()
+            {
+                chosen = Some(Command::ActualSize);
+            }
+            let mut button = |ui: &mut egui::Ui, icon, command| {
+                if command_button(ui, icon, command, status).clicked() {
+                    chosen = Some(command);
+                }
+            };
+            button(ui, Icon::Plus, Command::ZoomIn);
+        });
+        chosen
     }
 
     /// The current page number, which can be edited to go to a page.
-    fn page_field(&mut self, ui: &mut egui::Ui) {
+    fn page_field(&mut self, ui: &mut egui::Ui, width: f32) {
         let Some(doc) = self.tabs.current_mut() else {
             return;
         };
         let Some(view) = &doc.view else { return };
         let (current, count) = (view.current_page() + 1, view.page_count());
-        ui.label(RichText::new(strings::of_pages(count)).weak());
         let id = egui::Id::unique("page-number");
         let mut text = self
             .page_input
             .take()
             .unwrap_or_else(|| current.to_string());
-        let shortcut = ui.ctx().format_shortcut(&GO_TO_PAGE);
+        let shortcut = ui.ctx().format_shortcut(&Command::GoToPage.shortcuts()[0]);
         let field = ui
             .add(
                 egui::TextEdit::singleline(&mut text)
                     .id(id)
-                    .desired_width(40.0)
+                    .desired_width(width - 8.0)
                     .align(egui::Align2::CENTER_CENTER),
             )
             .on_hover_text(strings::with_shortcut(strings::PAGE_HINT, &shortcut));
-        ui.label(RichText::new(strings::PAGE).weak());
 
         if std::mem::take(&mut self.focus_page_input) {
             field.request_focus();
@@ -876,61 +1041,103 @@ impl GlimtApp {
                     });
                 }
             }
-        } else if self.error.is_none() {
-            self.empty(ui);
         }
 
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            ui.painter().rect_stroke(
-                ui.max_rect().shrink(4.0),
-                6.0,
-                Stroke::new(2.0, theme::accent(ui.visuals())),
-                StrokeKind::Inside,
-            );
-        }
+        self.mark_drop(ui, area);
     }
 
     /// What is shown when no file is open.
-    fn empty(&mut self, ui: &mut egui::Ui) {
+    fn start(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let ctx = ui.ctx().clone();
         let (mut chosen, mut reopen) = (None, false);
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.25);
-            if !self.held_back.is_empty() {
-                ui.label(medium(strings::RESTORE_TITLE, 16.0));
-                ui.add_space(4.0);
-                ui.label(strings::RESTORE_TEXT);
-                ui.add_space(8.0);
-                reopen = ui.button(strings::RESTORE_BUTTON).clicked();
-                ui.add_space(32.0);
-            }
-            ui.label(medium(strings::EMPTY_TITLE, 20.0));
-            ui.add_space(6.0);
-            let shortcut = ctx.format_shortcut(&OPEN_SHORTCUT);
-            ui.label(RichText::new(strings::empty_hint(&shortcut)).weak());
-            let files = &self.store.state.recent;
-            if !files.is_empty() {
-                ui.add_space(28.0);
-                ui.label(RichText::new(strings::RECENT).weak());
-                ui.add_space(4.0);
-                for file in files.iter().take(RECENT) {
-                    let path = std::path::Path::new(file);
-                    let name = path.file_name().unwrap_or(path.as_os_str());
-                    let button = egui::Button::new(name.to_string_lossy()).truncate();
-                    let size = egui::vec2(ui.available_width().min(420.0), 26.0);
-                    let button = ui.add_sized(size, button.frame_when_inactive(false));
-                    if button.on_hover_text(file).clicked() {
-                        chosen = Some(path.to_path_buf());
+        let mut area = ui.max_rect().shrink(SHEET_TOP);
+        area.max.y += SHEET_TOP;
+        let visuals = ui.visuals();
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        let corners = egui::CornerRadius {
+            nw: SHEET_CORNER,
+            ne: SHEET_CORNER,
+            ..Default::default()
+        };
+        let surface = theme::surface(visuals);
+        ui.painter()
+            .rect(area, corners, surface, line, StrokeKind::Outside);
+        let width = (area.width() - 48.0).min(720.0);
+        let inner = egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
+        let inside = egui::UiBuilder::new().max_rect(inner);
+        ui.scope_builder(inside, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.add_space((area.height() * 0.09).min(56.0));
+                    if !self.held_back.is_empty() {
+                        ui.label(medium(strings::RESTORE_TITLE, 16.0));
+                        ui.add_space(4.0);
+                        ui.label(strings::RESTORE_TEXT);
+                        ui.add_space(8.0);
+                        reopen = ui.button(strings::RESTORE_BUTTON).clicked();
+                        ui.add_space(32.0);
                     }
-                }
-            }
+                    let files = &self.store.state.recent;
+                    let title = if files.is_empty() {
+                        strings::EMPTY_TITLE
+                    } else {
+                        strings::CONTINUE
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(medium(title, 28.0));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let text = medium(strings::OPEN_BUTTON, 14.0).color(theme::ON_PRIMARY);
+                            let button = egui::Button::new(text)
+                                .fill(theme::PRIMARY)
+                                .min_size(egui::vec2(96.0, 38.0));
+                            if ui
+                                .add(button)
+                                .on_hover_text(hint(ui, Command::Open))
+                                .clicked()
+                            {
+                                chosen = Some(Command::Open);
+                            }
+                        });
+                    });
+                    ui.add_space(20.0);
+                    for (number, file) in files.iter().enumerate().take(RECENT) {
+                        let page = self.store.find(file).map(|known| known.place.page + 1);
+                        if recent_file(ui, file, page, number == 0) {
+                            chosen = Some(Command::Recent(number));
+                        }
+                        if number == 0 && files.len() > 1 {
+                            ui.add_space(22.0);
+                            ui.label(medium(strings::RECENT, 15.0));
+                            ui.add_space(6.0);
+                        }
+                    }
+                    ui.add_space(20.0);
+                    let hint = if files.is_empty() {
+                        let shortcut = ctx.format_shortcut(&Command::Open.shortcuts()[0]);
+                        strings::empty_hint(&shortcut)
+                    } else {
+                        strings::DROP_HINT.into()
+                    };
+                    ui.label(RichText::new(hint).weak());
+                    ui.add_space(20.0);
+                });
         });
         if reopen {
             let tabs = std::mem::take(&mut self.held_back);
             self.reopen(&tabs, 0, true);
             self.open_next(&ctx);
-        } else if let Some(path) = chosen {
-            self.receive(vec![path], &ctx);
+        }
+        self.mark_drop(ui, area);
+        chosen
+    }
+
+    /// Shows that a file held over the window can be dropped.
+    fn mark_drop(&self, ui: &egui::Ui, area: egui::Rect) {
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            let stroke = Stroke::new(2.0, theme::accent(ui.visuals()));
+            ui.painter()
+                .rect_stroke(area.shrink(4.0), 8.0, stroke, StrokeKind::Inside);
         }
     }
 
@@ -1118,7 +1325,8 @@ impl GlimtApp {
                 });
             });
         });
-        close |= modal.should_close() || ctx.input_mut(|i| i.consume_shortcut(&HELP));
+        close |= modal.should_close()
+            || ctx.input_mut(|i| i.consume_shortcut(&Command::Help.shortcuts()[0]));
         self.help = !close;
     }
 
@@ -1189,22 +1397,40 @@ impl eframe::App for GlimtApp {
             || self.leaving.is_some()
             || self.opening.as_ref().is_some_and(|d| d.password.is_some());
         if !modal_open {
-            if ctx.input_mut(|i| i.consume_shortcut(&OPEN_SHORTCUT)) {
-                self.dialog.open(frame, &ctx);
-            }
-            self.shortcuts(&ctx);
+            self.shortcuts(&ctx, frame);
         }
-        if !modal_open && ctx.input_mut(|i| i.consume_shortcut(&HELP)) {
-            self.help = true;
+        let status = self.status(modal_open, ctx.egui_wants_keyboard_input());
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos_open::update_menu(status, &self.store.state.recent);
+            for command in crate::macos_open::take_commands() {
+                if self.opts.smoke_menu.is_some() {
+                    println!("menu={command:?}");
+                }
+                if status.is_enabled(command) {
+                    self.run(command, &ctx, frame);
+                }
+            }
         }
 
-        self.tab_row(ui);
-        self.toolbar(ui, frame);
-        self.side_panel(ui);
-        // No margin: pages go to the edge and bring their own.
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ctx.global_style().visuals.panel_fill))
-            .show(ui, |ui| self.content(ui, frame, modal_open));
+        let mut chosen = None;
+        if self.menu_in_window {
+            chosen = self.menu_bar(ui, status);
+        }
+        let behind = egui::Frame::new().fill(theme::side(&ctx.global_style().visuals));
+        let central = egui::CentralPanel::default().frame(behind);
+        let command = if self.tabs.len() == 0 && self.opening.is_none() {
+            central.show(ui, |ui| self.start(ui)).inner
+        } else {
+            self.side_panel(ui);
+            // No margin: pages go to the edge and bring their own.
+            central
+                .show(ui, |ui| self.sheet(ui, frame, modal_open, status))
+                .inner
+        };
+        if let Some(command) = chosen.or(command) {
+            self.run(command, &ctx, frame);
+        }
         self.password_modal(&ctx);
         self.link_modal(&ctx);
         self.help_modal(&ctx);
@@ -1214,6 +1440,7 @@ impl eframe::App for GlimtApp {
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        input.events.append(&mut self.inject);
         self.clipboard.paste(&mut input.events);
     }
 
@@ -1257,39 +1484,244 @@ fn rescue_window(frame: &eframe::Frame, ctx: &egui::Context) {
     }
 }
 
+/// A floating group of controls. Nothing under it can be clicked.
+fn float(ui: &mut egui::Ui, id: &str, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.scope_id().with(id);
+    ui.interact(rect, id, Sense::click_and_drag());
+    let visuals = ui.visuals();
+    let line = visuals.widgets.noninteractive.bg_stroke;
+    let shadow = egui::Shadow {
+        offset: [0, 3],
+        blur: 14,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if visuals.dark_mode { 90 } else { 36 }),
+    };
+    let painter = ui.painter();
+    painter.add(shadow.as_shape(rect, 11.0));
+    painter.rect(rect, 11.0, theme::raised(visuals), line, StrokeKind::Inside);
+    let inside = egui::UiBuilder::new()
+        .max_rect(rect.shrink(4.0))
+        .layout(Layout::left_to_right(Align::Center));
+    ui.scope_builder(inside, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        add(ui);
+    });
+}
+
+/// The name of a command with its shortcut.
+fn hint(ui: &egui::Ui, command: Command) -> String {
+    match command.shortcuts().first() {
+        Some(s) => strings::with_shortcut(command.text(), &ui.ctx().format_shortcut(s)),
+        None => command.text().into(),
+    }
+}
+
+fn command_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    command: Command,
+    status: Status,
+) -> egui::Response {
+    let (chosen, enabled) = (status.is_checked(command), status.is_enabled(command));
+    let button = icons::button(ui, icon, command.text(), chosen, enabled);
+    button.on_hover_text(hint(ui, command))
+}
+
+/// Shows the entries of a menu.
+fn menu_items(
+    ui: &mut egui::Ui,
+    items: &[Item],
+    status: Status,
+    recent: &[String],
+    chosen: &mut Option<Command>,
+) {
+    ui.set_min_width(200.0);
+    for item in items {
+        match item {
+            Item::Line => {
+                ui.separator();
+            }
+            Item::Title(text) => {
+                ui.label(RichText::new(*text).weak());
+            }
+            Item::Menu(name, items) => {
+                ui.menu_button(*name, |ui| menu_items(ui, items, status, recent, chosen));
+            }
+            Item::Recent => {
+                if recent.is_empty() {
+                    ui.add_enabled(false, egui::Button::new(strings::NO_RECENT));
+                }
+                for (number, file) in recent.iter().enumerate() {
+                    let button = egui::Button::new(file_name(file));
+                    if ui.add(button).on_hover_text(file).clicked() {
+                        *chosen = Some(Command::Recent(number));
+                    }
+                }
+            }
+            Item::Do(command) => {
+                let (command, text) = (*command, command.text());
+                let checked = status.is_checked(command);
+                let response = ui.scope(|ui| match command {
+                    Command::PagesAuto => {
+                        theme::outline_choices(ui);
+                        ui.radio(checked, text)
+                            .on_hover_text(strings::MODE_AUTO_HINT)
+                    }
+                    Command::PagesNormal
+                    | Command::PagesInverted
+                    | Command::PagesSepia
+                    | Command::ThemeSystem
+                    | Command::ThemeLight
+                    | Command::ThemeDark => {
+                        theme::outline_choices(ui);
+                        ui.radio(checked, text)
+                    }
+                    Command::ShowRecent => {
+                        theme::outline_choices(ui);
+                        ui.checkbox(&mut { checked }, text)
+                            .on_hover_text(strings::SHOW_RECENT_HINT)
+                    }
+                    _ => {
+                        let mut button = egui::Button::new(text);
+                        if let Some(shortcut) = command.shortcuts().first() {
+                            button = button.shortcut_text(ui.ctx().format_shortcut(shortcut));
+                        }
+                        ui.add_enabled(status.is_enabled(command), button)
+                    }
+                });
+                if response.inner.clicked() {
+                    *chosen = Some(command);
+                }
+            }
+        }
+    }
+}
+
+fn file_name(path: &str) -> String {
+    let name = std::path::Path::new(path).file_name();
+    name.map_or_else(|| path.into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The last two folders of a path.
+fn folders(path: &str) -> String {
+    let parent = std::path::Path::new(path).parent();
+    let names = parent.into_iter().flat_map(|p| p.components());
+    let names: Vec<_> = names
+        .filter_map(|c| match c {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect();
+    names[names.len().saturating_sub(2)..].join(" / ")
+}
+
+/// A file in the start view. The latest one is larger. Returns whether it
+/// was clicked.
+fn recent_file(ui: &mut egui::Ui, path: &str, page: Option<usize>, latest: bool) -> bool {
+    let height = if latest { 104.0 } else { 54.0 };
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let name = file_name(path);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+    let visuals = ui.visuals();
+    let (strong, weak) = (visuals.strong_text_color(), visuals.weak_text_color());
+    let accent = theme::accent(visuals);
+    let fill = if latest {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    if !latest {
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        painter.hline(rect.x_range(), rect.min.y, line);
+    }
+    painter.rect_filled(rect, if latest { 14.0 } else { 8.0 }, fill);
+    if response.has_focus() || (latest && response.hovered()) {
+        icons::focus_ring(painter, rect, visuals);
+    }
+    let medium = |size| FontId::new(size, FontFamily::Name(fonts::MEDIUM.into()));
+    let (icon, left) = if latest { (32.0, 72.0) } else { (20.0, 44.0) };
+    let center = rect.left_center() + egui::vec2(left / 2.0, 0.0);
+    Icon::File.paint(painter, center, icon, if latest { accent } else { weak });
+    let place = page.map(|page| {
+        if latest {
+            strings::continue_at(page)
+        } else {
+            strings::page_number(page)
+        }
+    });
+    let end = if latest { 16.0 } else { 96.0 };
+    let room = (rect.width() - left - end).max(40.0);
+    let text = |text: String, font, color, y: f32| {
+        let format = egui::TextFormat::simple(font, color);
+        let mut job = egui::text::LayoutJob::single_section(text, format);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = painter.layout_job(job);
+        painter.galley(rect.min + egui::vec2(left, y), galley, color);
+    };
+    if latest {
+        let down = if place.is_some() { 0.0 } else { 12.0 };
+        text(name, medium(18.0), strong, 18.0 + down);
+        text(folders(path), FontId::proportional(13.0), weak, 44.0 + down);
+        if let Some(place) = place {
+            text(place, medium(13.0), accent, 68.0);
+        }
+    } else {
+        text(name, medium(14.0), strong, 9.0);
+        text(folders(path), FontId::proportional(12.0), weak, 30.0);
+        if let Some(place) = place {
+            let at = rect.right_center() - egui::vec2(12.0, 0.0);
+            let font = FontId::proportional(13.0);
+            painter.text(at, egui::Align2::RIGHT_CENTER, place, font, weak);
+        }
+    }
+    response.on_hover_text(path).clicked()
+}
+
 /// What the shortcuts do, and their keys as written on this system.
 fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
-    let one = |s: &KeyboardShortcut| ctx.format_shortcut(s);
-    let two = |a: &KeyboardShortcut, b: &KeyboardShortcut| format!("{}   {}", one(a), one(b));
+    let nth = |c: Command, n: usize| c.shortcuts().get(n).map(|s| ctx.format_shortcut(s));
+    let one = |c: Command| nth(c, 0).unwrap_or_default();
+    let two = |a: Command, b: Command| format!("{}   {}", one(a), one(b));
     let mut list = vec![
-        (strings::DIALOG_TITLE, one(&OPEN_SHORTCUT)),
-        (strings::SWITCH_TAB, two(&NEXT_TAB[0], &PREVIOUS_TAB[0])),
+        (strings::DIALOG_TITLE, one(Command::Open)),
+        (
+            strings::SWITCH_TAB,
+            two(Command::NextTab, Command::PreviousTab),
+        ),
     ];
-    if cfg!(target_os = "macos") {
-        list.push(("", two(&NEXT_TAB[1], &PREVIOUS_TAB[1])));
+    if let (true, Some(next), Some(previous)) = (
+        cfg!(target_os = "macos"),
+        nth(Command::NextTab, 1),
+        nth(Command::PreviousTab, 1),
+    ) {
+        list.push(("", format!("{next}   {previous}")));
     }
     list.extend([
-        (strings::CLOSE_TAB, one(&CLOSE_TAB)),
-        (strings::PANEL, one(&PANEL)),
-        (strings::SEARCH_HINT, one(&SEARCH)),
-        (strings::SWITCH_HIT, two(&NEXT_HIT, &PREVIOUS_HIT)),
+        (strings::CLOSE_TAB, one(Command::CloseTab)),
+        (strings::PANEL, one(Command::Panel)),
+        (strings::SEARCH_HINT, one(Command::Search)),
+        (
+            strings::SWITCH_HIT,
+            two(Command::NextHit, Command::PreviousHit),
+        ),
         (
             strings::SWITCH_HIT_TYPING,
             format!("Enter   {}", strings::SHIFT_ENTER),
         ),
-        (strings::PAGE_HINT, one(&GO_TO_PAGE)),
+        (strings::PAGE_HINT, one(Command::GoToPage)),
         (strings::SCREENFUL, strings::SCREENFUL_KEYS.into()),
         (strings::ENDS, strings::ENDS_KEYS.into()),
-        (strings::ZOOM, two(&ZOOM_IN[0], &ZOOM_OUT)),
-        (strings::FIT_PAGE, one(&FIT_PAGE)),
-        (strings::ZOOM_ACTUAL, one(&ACTUAL)),
-        (strings::FIT_WIDTH, one(&FIT_WIDTH)),
-        (strings::SELECT_ALL, one(&SELECT_ALL)),
-        (
-            strings::COPY,
-            one(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C)),
-        ),
-        (strings::HELP, one(&HELP)),
+        (strings::ZOOM, two(Command::ZoomIn, Command::ZoomOut)),
+        (strings::FIT_PAGE, one(Command::FitPage)),
+        (strings::ZOOM_ACTUAL, one(Command::ActualSize)),
+        (strings::FIT_WIDTH, one(Command::FitWidth)),
+        (strings::SELECT_ALL, one(Command::SelectAll)),
+        (strings::COPY, one(Command::Copy)),
+        (strings::HELP, one(Command::Help)),
     ]);
     list
 }
@@ -1364,10 +1796,14 @@ mod tests {
                 measure_tabs: false,
                 smoke_panel: None,
                 smoke_look: None,
+                smoke_menu: None,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-            let app = GlimtApp::new(&cc, opts, store);
+            let mut app = GlimtApp::new(&cc, opts, store);
+            // The same places to click on both systems. The menu bar has a
+            // test of its own.
+            app.menu_in_window = false;
             Self {
                 ctx,
                 frame: eframe::Frame::_new_kittest(),
@@ -1413,6 +1849,11 @@ mod tests {
                     modifiers,
                 });
             });
+        }
+
+        fn command(&mut self, command: Command) {
+            let shortcut = command.shortcuts()[0];
+            self.shortcut(shortcut.modifiers, shortcut.logical_key);
         }
 
         fn type_text(&mut self, text: &str) {
@@ -1536,7 +1977,7 @@ mod tests {
         let file = Pages::new("goto", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
         h.until("page", |a| a.tabs.current().is_some());
-        h.shortcut(GO_TO_PAGE.modifiers, GO_TO_PAGE.logical_key);
+        h.command(Command::GoToPage);
         h.step(|_| {});
         h.type_text("37");
         // Typing must not scroll or navigate by itself.
@@ -1547,7 +1988,7 @@ mod tests {
 
         // Out of range goes to the last page; nonsense changes nothing.
         for (typed, page) in [("999", 49), ("x", 49), ("0", 0)] {
-            h.shortcut(GO_TO_PAGE.modifiers, GO_TO_PAGE.logical_key);
+            h.command(Command::GoToPage);
             h.step(|_| {});
             h.type_text(typed);
             h.key(Key::Enter);
@@ -1589,9 +2030,9 @@ mod tests {
         });
         h.shortcut(Modifiers::SHIFT, Key::Enter);
         assert_eq!(h.doc().search.position().0, 2);
-        h.shortcut(NEXT_HIT.modifiers, NEXT_HIT.logical_key);
+        h.command(Command::NextHit);
         assert_eq!(h.doc().search.position().0, 3);
-        h.shortcut(PREVIOUS_HIT.modifiers, PREVIOUS_HIT.logical_key);
+        h.command(Command::PreviousHit);
         assert_eq!(h.doc().search.position().0, 2);
 
         // Typing more searches anew, at once.
@@ -1741,11 +2182,6 @@ mod tests {
         }
 
         /// Presses Ctrl/Cmd+C and returns what is put on the clipboard.
-        /// The middle of the toolbar, below the row of tabs.
-        fn toolbar_y(&self) -> f32 {
-            tabs::HEIGHT + 20.0
-        }
-
         fn copied(&mut self) -> Option<String> {
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut events = vec![egui::Event::Copy];
@@ -1800,7 +2236,9 @@ mod tests {
         assert_eq!(h.app.tabs.len(), 3);
 
         // Drag the second tab to the first place; it stays active.
-        let tab = |n: f32| egui::pos2(220.0 * n + 60.0, 15.0);
+        h.step(|_| {});
+        let first = h.app.tabs.place(0);
+        let tab = |n: f32| first.left_center() + egui::vec2(first.width() * n + 60.0, 0.0);
         h.press(tab(1.0));
         h.move_to(tab(0.5));
         h.move_to(tab(0.0));
@@ -1813,7 +2251,7 @@ mod tests {
         h.click(tab(1.0));
         assert_eq!(h.app.tabs.active(), 1);
         h.step(|_| {});
-        h.click(egui::pos2(440.0 - 15.0, 17.0));
+        h.click(h.app.tabs.place(1).right_center() - egui::vec2(20.0, 0.0));
         assert_eq!(names(&mut h.app), [&all[1], &all[2]].map(Clone::clone));
         assert_eq!(h.app.tabs.active(), 1);
         h.shortcut(Modifiers::COMMAND, Key::W);
@@ -1943,8 +2381,8 @@ mod tests {
         h.shortcut(Modifiers::COMMAND, Key::B);
         assert_eq!(h.app.panel, Some(Panel::Pages));
         h.step(|_| {});
-        // The second thumbnail is beside the first.
-        h.click(egui::pos2(205.0, 220.0));
+        // The second thumbnail is below the first.
+        h.click(egui::pos2(108.0, 54.0 + 184.0 + 80.0));
         assert_eq!(h.view().current_page(), 1);
 
         h.until("contents", |a| {
@@ -1954,7 +2392,7 @@ mod tests {
         h.app.set_panel(Some(Panel::Outline));
         h.step(|_| {});
         h.step(|_| {});
-        h.click(egui::pos2(120.0, 134.0));
+        h.click(egui::pos2(120.0, 54.0 + 13.0));
         assert_eq!(h.view().current_page(), 1, "clicked the entry");
 
         // Search takes over the panel and gives it back.
@@ -2101,14 +2539,15 @@ mod tests {
 
     #[test]
     fn every_choice_in_the_look_menu_works() {
-        let mut h = Harness::new(Vec::new());
-        h.step(|_| {});
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
         let mut seen = Vec::new();
-        // Beside "Öppna…"; then down through the open menu.
-        for y in (44..300).step_by(8) {
-            h.click(egui::pos2(110.0, 20.0));
+        // The last button of the bar; then down through the open menu.
+        let look = egui::pos2(800.0 - FLOAT - 16.0, BAR / 2.0);
+        for y in (52..360).step_by(8) {
+            h.click(look);
             h.step(|_| {});
-            h.click(egui::pos2(110.0, y as f32));
+            h.click(egui::pos2(look.x - 60.0, y as f32));
             h.step(|_| {});
             let state = &h.app.store.state;
             assert_eq!(h.ctx.options(|o| o.theme_preference), state.theme);
@@ -2278,7 +2717,7 @@ mod tests {
         // But the next one, out of view, is brought in.
         let before = h.offset(panel::HITS);
         for _ in 0..12 {
-            h.shortcut(NEXT_HIT.modifiers, NEXT_HIT.logical_key);
+            h.command(Command::NextHit);
         }
         assert!(h.offset(panel::HITS) != before);
     }
@@ -2289,11 +2728,89 @@ mod tests {
         h.until_sharp();
         h.shortcut(Modifiers::COMMAND, Key::F);
         assert_eq!(h.app.panel, Some(Panel::Search));
-        // The button that closes it is beside "Öppna…".
-        h.click(egui::pos2(110.0, h.toolbar_y()));
+        // The button that closes it is the first in the bar.
+        let bar = |left: f32, top: f32| egui::pos2(left + FLOAT + 16.0, top + BAR / 2.0);
+        h.click(bar(Panel::Search.width(), SHEET_TOP));
         assert_eq!(h.app.panel, None);
         assert!(!h.doc().search.open);
-        h.click(egui::pos2(110.0, h.toolbar_y()));
+        h.click(bar(0.0, 0.0));
         assert_eq!(h.app.panel, Some(Panel::Pages));
+    }
+
+    #[test]
+    fn the_menu_bar_in_the_window_works() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.app.menu_in_window = true;
+        h.until_sharp();
+        // Down through "Visa": every command there is reached.
+        let menu = egui::pos2(135.0, MENU_BAR / 2.0);
+        let mut seen = Vec::new();
+        for y in (36..260).step_by(6) {
+            h.app.set_panel(None);
+            h.app.tabs.current_mut().unwrap().set_fit(Fit::Width);
+            h.step(|_| {});
+            h.click(menu);
+            h.step(|_| {});
+            let before = h.view().zoom();
+            h.click(egui::pos2(150.0, y as f32));
+            h.step(|_| {});
+            seen.push((h.app.panel, h.view().fit(), h.view().zoom() > before));
+            h.key(Key::Escape);
+            h.step(|_| {});
+        }
+        for expected in [
+            (Some(Panel::Pages), Fit::Width, false),
+            (None, Fit::Free, true),
+            (None, Fit::Free, false),
+            (None, Fit::Page, false),
+        ] {
+            assert!(seen.contains(&expected), "{expected:?}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn floating_controls_turn_pages_and_leave_the_end_free() {
+        let file = Pages::new("floating", 5);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        // The last button of the group: after the field and "av 5".
+        let y = h.size.y - FLOAT - 20.0;
+        let mut x = FLOAT + 90.0;
+        while h.view().current_page() == 0 && x < 220.0 {
+            h.click(egui::pos2(x, y));
+            x += 10.0;
+        }
+        assert_eq!(h.view().current_page(), 1);
+        // Clicks there never reach the page.
+        assert!(h.doc().selection.is_none());
+        h.click(egui::pos2(FLOAT + 20.0, y));
+        assert_eq!(h.view().current_page(), 0);
+
+        // The end of the last page can be scrolled clear of the controls.
+        for fit in [Command::FitWidth, Command::FitPage] {
+            h.command(fit);
+            h.key(Key::End);
+            let last = h.view().place(4);
+            let end = last.y + last.height;
+            let controls = f64::from(h.view().viewport().y - FLOAT - 40.0);
+            assert!(end <= controls, "{fit:?}: {end} under {controls}");
+        }
+    }
+
+    #[test]
+    fn menu_commands_need_a_document_and_no_dialog() {
+        let mut h = Harness::new(Vec::new());
+        h.step(|_| {});
+        let status = h.app.status(false, false);
+        assert!(status.is_enabled(Command::Open) && status.is_enabled(Command::ThemeDark));
+        assert!(!status.is_enabled(Command::ZoomIn) && !status.is_enabled(Command::NextTab));
+        h.drop_file(plain());
+        until_tabs(&mut h, 1);
+        let status = h.app.status(false, false);
+        assert!(status.is_enabled(Command::ZoomIn) && status.is_checked(Command::FitWidth));
+        assert!(!status.is_enabled(Command::Copy), "nothing is selected");
+        // In a dialog only what a text field can use.
+        let status = h.app.status(true, true);
+        assert!(!status.is_enabled(Command::Open) && status.is_enabled(Command::SelectAll));
     }
 }

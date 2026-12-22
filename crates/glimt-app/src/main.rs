@@ -7,11 +7,13 @@
 
 mod app;
 mod clipboard;
+mod commands;
 mod dialog;
 mod document;
 mod external;
 mod fonts;
 mod gpu;
+mod icons;
 mod look;
 #[cfg(target_os = "macos")]
 mod macos_open;
@@ -66,6 +68,9 @@ mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
 dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
 GLIMT_SMOKE_PANEL=pages|outline|help visar sidopanelen eller hjälpen, och
 GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
+GLIMT_SMOKE_MENU=window visar menyraden i fönstret även på macOS, och
+GLIMT_SMOKE_MENU=key:b trycker Cmd+B genom systemets menyrad (macOS), och
+GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, med menyraden där.
 GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -197,14 +202,24 @@ fn run() -> i32 {
 }
 
 fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    let event_loop =
-        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    let mut builder = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_default_menu(false);
+    }
+    let event_loop = builder.build()?;
     phase("event_loop");
 
     #[cfg(target_os = "macos")]
-    if let Err(e) = macos_open::install() {
-        // Not fatal: argv and drag-and-drop onto the window still work.
-        eprintln!("glimt: could not hook Apple Events: {e}");
+    {
+        if let Err(e) = macos_open::install() {
+            // Not fatal: argv and drag-and-drop onto the window still work.
+            eprintln!("glimt: could not hook Apple Events: {e}");
+        }
+        if let Err(e) = macos_open::install_menu() {
+            eprintln!("glimt: no menu bar: {e}");
+        }
     }
 
     let smoke_duration = std::env::var("GLIMT_SMOKE_SECONDS")
@@ -260,6 +275,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         measure_scroll: args.measure_scroll,
         measure_tabs: args.measure_tabs,
         smoke_panel: std::env::var("GLIMT_SMOKE_PANEL").ok(),
+        smoke_menu: std::env::var("GLIMT_SMOKE_MENU").ok(),
         smoke_look: std::env::var("GLIMT_SMOKE_LOOK").ok(),
         files: args.files,
     };

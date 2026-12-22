@@ -182,6 +182,15 @@ jobs:
             to 120 "$B" crates/glimt-core/tests/data/search.pdf
           "$py" scripts/check_screenshot.py dark.bmp --inverted
 
+      # A key goes through the system's menu bar, and only once.
+      - name: Menu bar
+        if: runner.os == 'macOS'
+        run: |
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_MENU=key:b perl -e 'alarm shift; exec @ARGV' 120 \
+            "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > menu.txt 2>&1 || { cat menu.txt; exit 1; }
+          cat menu.txt
+          test "$(grep -c '^menu=Panel' menu.txt)" = 1
+
       - name: Copy and paste
         run: scripts/smoke-clipboard.sh "${{ steps.bin.outputs.path }}"
 

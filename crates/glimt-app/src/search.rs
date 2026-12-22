@@ -1,6 +1,7 @@
 //! The search of one document: the query, the matches so far, the chosen
 //! one, and the panel that shows them.
 
+use crate::icons::{self, Icon};
 use crate::panel::{Shown, HITS};
 use crate::strings;
 use crate::texts::Texts;
@@ -222,30 +223,32 @@ impl Search {
     /// Shows the panel. Returns what the reader did.
     pub fn panel(&mut self, ui: &mut egui::Ui, pages: usize) -> Option<Action> {
         let mut action = None;
-        ui.add_space(8.0);
         if let Some(a) = self.field(ui) {
             action = Some(a);
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui
-                .checkbox(&mut self.whole_words, strings::WHOLE_WORDS)
-                .changed()
-            {
+        let row = vec2(ui.available_width(), icons::BUTTON);
+        let layout = Layout::left_to_right(Align::Center);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
+            let whole = ui.scope(|ui| {
+                crate::theme::outline_choices(ui);
+                ui.checkbox(&mut self.whole_words, strings::WHOLE_WORDS)
+            });
+            if whole.inner.changed() {
                 action = Some(Action::Changed);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let any = self.total > 0;
-                for (down, hint, shortcut, a) in [
-                    (true, strings::NEXT_HIT, "Enter", Action::Next),
+                for (icon, hint, shortcut, a) in [
+                    (Icon::Down, strings::NEXT_HIT, "Enter", Action::Next),
                     (
-                        false,
+                        Icon::Up,
                         strings::PREVIOUS_HIT,
                         strings::SHIFT_ENTER,
                         Action::Previous,
                     ),
                 ] {
-                    let button = arrow_button(ui, any, down, hint)
+                    let button = icons::button(ui, icon, hint, false, any)
                         .on_hover_text(strings::with_shortcut(hint, shortcut));
                     if button.clicked() {
                         action = Some(a);
@@ -279,8 +282,22 @@ impl Search {
             egui::TextEdit::singleline(&mut self.input)
                 .id(id)
                 .hint_text(strings::SEARCH_HINT)
+                .margin(egui::Margin {
+                    left: 32,
+                    right: 8,
+                    top: 8,
+                    bottom: 8,
+                })
                 .desired_width(f32::INFINITY),
         );
+        let visuals = ui.visuals();
+        let center = field.rect.left_center() + vec2(17.0, 0.0);
+        Icon::Search.paint(ui.painter(), center, 15.0, visuals.weak_text_color());
+        if !field.has_focus() {
+            let line = visuals.widgets.noninteractive.bg_stroke;
+            ui.painter()
+                .rect_stroke(field.rect, 7.0, line, egui::StrokeKind::Inside);
+        }
         if std::mem::take(&mut self.focus) {
             field.request_focus();
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -348,24 +365,6 @@ impl Search {
     }
 }
 
-/// A button with an arrow up or down, drawn since the font has none.
-fn arrow_button(ui: &mut egui::Ui, enabled: bool, down: bool, name: &str) -> egui::Response {
-    let button = egui::Button::new("").min_size(vec2(24.0, 24.0));
-    let response = ui.add_enabled(enabled, button);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    let color = if enabled {
-        ui.style().interact(&response).text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    let y = if down { 2.5 } else { -2.5 };
-    let points = [vec2(-5.0, -y), vec2(0.0, y), vec2(5.0, -y)];
-    let points = points.map(|p| response.rect.center() + p).to_vec();
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
-    response
-}
-
 /// One match in the list: page number and the text around it.
 fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bool {
     let size = vec2(ui.available_width(), ROW);
@@ -389,7 +388,7 @@ fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bo
         visuals.strong_text_color(),
     );
     let painter = ui.painter();
-    painter.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, fill);
+    painter.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 8.0, fill);
 
     let inner = rect.shrink2(vec2(8.0, 6.0));
     let number = strings::page_number(page);
@@ -398,7 +397,7 @@ fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bo
         inner.min,
         egui::Align2::LEFT_TOP,
         number,
-        FontId::proportional(11.0),
+        FontId::proportional(12.0),
         color,
     );
     let mut job = LayoutJob::default();
