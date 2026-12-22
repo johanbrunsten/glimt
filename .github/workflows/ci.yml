@@ -211,21 +211,24 @@ jobs:
         run: |
           B="${{ steps.bin.outputs.path }}"
           mkdir -p pictures
-          for look in light dark; do
-            GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=$look GLIMT_SMOKE_MENU=more \
-              GLIMT_SMOKE_SCREENSHOT=pictures/more-$look.bmp \
-              perl -e 'alarm shift; exec @ARGV' 120 "$B" crates/glimt-core/tests/data/search.pdf
-            test -s pictures/more-$look.bmp
-          done
-          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_MENU=click:1034,32 \
-            GLIMT_SMOKE_SCREENSHOT=pictures/look.bmp \
-            perl -e 'alarm shift; exec @ARGV' 120 "$B" crates/glimt-core/tests/data/search.pdf
-          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_MENU=more \
-            GLIMT_SMOKE_SCREENSHOT=pictures/start.bmp \
-            perl -e 'alarm shift; exec @ARGV' 120 "$B"
+          picture() { # NAME LOOK MENU [FILE]
+            GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=$2 GLIMT_SMOKE_MENU=$3 \
+              GLIMT_SMOKE_SCREENSHOT=pictures/$1.bmp \
+              perl -e 'alarm shift; exec @ARGV' 120 "$B" "${@:4}" > menu.txt 2>&1 || { cat menu.txt; exit 1; }
+            cat menu.txt
+            test -s pictures/$1.bmp
+            grep -q "^menu_open=true" menu.txt || { echo "::error::the menu did not open"; failed=1; }
+          }
+          failed=0
+          D=crates/glimt-core/tests/data/search.pdf
+          picture more-light light more $D
+          picture more-dark dark more $D
+          picture look-light light look $D
+          picture start light more
+          exit $failed
 
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows'
+        if: always() && runner.os == 'Windows'
         with:
           name: pictures-windows
           path: pictures/

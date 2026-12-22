@@ -227,7 +227,7 @@ impl GlimtApp {
                 || opts
                     .smoke_menu
                     .as_deref()
-                    .is_some_and(|m| m == "more" || m.starts_with("click:")),
+                    .is_some_and(|m| m == "more" || m == "look" || m.starts_with("click:")),
             inject: Vec::new(),
             opts,
         };
@@ -531,6 +531,9 @@ impl GlimtApp {
                 for f in &self.received {
                     println!("{f}");
                 }
+                if self.opts.smoke_menu.is_some() {
+                    println!("menu_open={}", egui::Popup::is_any_open(ctx));
+                }
                 match self.opts.smoke_screenshot.take() {
                     Some(path) => measure::screenshot_and_close(ctx, path),
                     None => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -572,12 +575,21 @@ impl GlimtApp {
             .strip_prefix("click:")
             .and_then(|at| at.split_once(','))
             .and_then(|(x, y)| Some(egui::pos2(x.parse().ok()?, y.parse().ok()?)));
-        // The button for the menu is at the right end of the bar.
-        let more = egui::pos2(
-            ctx.content_rect().max.x - FLOAT - 16.0,
-            SHEET_TOP + BAR / 2.0,
-        );
-        if let Some(pos) = at.or((what == "more").then_some(more)) {
+        // Buttons at the right end of the bar, counted from the right.
+        let button = |number: f32| {
+            let right = ctx.content_rect().max.x - FLOAT - icons::BUTTON / 2.0;
+            let x = right - number * (icons::BUTTON + 6.0);
+            egui::pos2(x, SHEET_TOP + BAR / 2.0)
+        };
+        let named = match what {
+            "more" => Some(button(0.0)),
+            "look" => Some(button(1.0)),
+            _ => None,
+        };
+        if let Some(pos) = at.or(named) {
+            println!("click={pos:?} window={:?}", ctx.content_rect().size());
+            // A window at rest would not notice it.
+            ctx.request_repaint();
             self.inject.push(egui::Event::PointerMoved(pos));
             for pressed in [true, false] {
                 self.inject.push(egui::Event::PointerButton {
