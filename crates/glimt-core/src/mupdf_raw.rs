@@ -10,16 +10,25 @@
 
 use crate::cancel::CancelToken;
 use crate::engine::{Action, EngineError, Link, OutlineItem, PixelRect, RgbaImage};
-use mupdf::{Colorspace, Context, Cookie, DisplayList, Document, Matrix, Page};
+use mupdf::{
+    ColorParams, Colorspace, Context, Cookie, Device, DisplayList, Document, Image, Matrix,
+    NativeDevice, Page, Rect,
+};
 use mupdf_sys as sys;
-use std::ffi::{c_char, CStr};
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{null_mut, NonNull};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::Once;
 use std::time::Duration;
 
 /// MuPDF's cache of decoded images and fonts may hold 256 MB, fixed by the
 /// `mupdf` crate. It is shrunk to this share of that (64 MB) after each job.
 const STORE_PERCENT: u32 = 25;
+const STORE: usize = 256 << 20;
+/// Never more than this, whatever the pages hold.
+const MAX_STORE_PERCENT: u32 = 50;
 
 /// Reads the raw pointer out of a `mupdf` wrapper whose field is private.
 macro_rules! raw_pointer {
@@ -43,6 +52,7 @@ raw_pointer!(raw_list, DisplayList, sys::fz_display_list);
 raw_pointer!(raw_colorspace, Colorspace, sys::fz_colorspace);
 raw_pointer!(raw_document, Document, sys::fz_document);
 raw_pointer!(raw_page, Page, sys::fz_page);
+raw_pointer!(raw_image, Image, sys::fz_image);
 
 /// More entries than this are not a table of contents but a trap.
 const MAX_OUTLINE: usize = 100_000;
@@ -105,6 +115,219 @@ fn check(error: *mut sys::mupdf_error_t) -> Result<(), EngineError> {
     }
 }
 
+/// A picture that is slow to unpack, as in scanned pages.
+///
+/// MuPDF unpacks only the part of a picture that it draws, anew for each
+/// part. For JPEG that saves little: everything above the part must be read
+/// anyway. These pictures are therefore unpacked whole, once, and stay in
+/// MuPDF's cache for the other parts of the page (decision D-026).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SlowPicture {
+    width: i32,
+    height: i32,
+    /// Bytes per pixel.
+    colours: i64,
+    /// Size on the page, in points.
+    drawn: (f32, f32),
+    /// Bytes in the file.
+    packed: usize,
+}
+
+/// Slow pictures of the pages in memory, in bytes as in the file.
+static PACKED: AtomicUsize = AtomicUsize::new(0);
+
+/// The slow pictures of a page, counted in [`PACKED`].
+#[derive(Default)]
+pub struct SlowPictures(Vec<SlowPicture>);
+
+impl SlowPictures {
+    fn new(pictures: Vec<SlowPicture>) -> Self {
+        let pictures = Self(pictures);
+        PACKED.fetch_add(pictures.packed(), Ordering::Relaxed);
+        pictures
+    }
+
+    fn packed(&self) -> usize {
+        self.0.iter().map(|p| p.packed).sum()
+    }
+
+    /// Whether one of them is unpacked whole when drawn at `scale`.
+    pub fn any_shared(&self, scale: f32) -> bool {
+        self.0.iter().any(|p| p.is_shared(scale))
+    }
+}
+
+impl Drop for SlowPictures {
+    fn drop(&mut self) {
+        PACKED.fetch_sub(self.packed(), Ordering::Relaxed);
+    }
+}
+
+/// How far to shrink MuPDF's cache. The packed pictures of pages in memory
+/// count as part of it but cannot be thrown out, so there must be room for an
+/// unpacked one beside them.
+fn store_percent() -> u32 {
+    let needed = PACKED.load(Ordering::Relaxed) + *WHOLE_BYTES.end() as usize;
+    let percent = u32::try_from(needed.saturating_mul(100) / STORE).unwrap_or(u32::MAX);
+    percent.clamp(STORE_PERCENT, MAX_STORE_PERCENT)
+}
+
+/// Unpacked pictures of other sizes are left to MuPDF: small ones are quick,
+/// and large ones would push everything else out of its cache.
+const WHOLE_BYTES: std::ops::RangeInclusive<i64> = 1_000_000..=40_000_000;
+
+impl SlowPicture {
+    /// MuPDF halves pictures `halvings` times when they are drawn small.
+    fn fits(&self, halvings: i32) -> bool {
+        let pixels = i64::from(self.width) * i64::from(self.height);
+        WHOLE_BYTES.contains(&((pixels * self.colours) >> (2 * halvings.clamp(0, 6))))
+    }
+
+    /// Whether the picture is unpacked whole when drawn at `scale`.
+    fn is_shared(&self, scale: f32) -> bool {
+        // As in `fz_get_pixmap_from_image`.
+        let (w, h) = ((self.drawn.0 * scale) as i32, (self.drawn.1 * scale) as i32);
+        let (w, h) = (w.min(self.width), h.min(self.height));
+        let mut halvings = 0;
+        if w > 0 && h > 0 {
+            while self.width >> (halvings + 1) >= w + 2
+                && self.height >> (halvings + 1) >= h + 2
+                && halvings < 6
+            {
+                halvings += 1;
+            }
+        }
+        self.fits(halvings)
+    }
+}
+
+/// Collects the slow pictures of a page.
+#[derive(Default)]
+struct Finder(Vec<SlowPicture>);
+
+impl NativeDevice for Finder {
+    fn fill_image(&mut self, image: &Image, ctm: Matrix, _alpha: f32, _: ColorParams) {
+        let (ctx, raw) = (context(), raw_image(image));
+        // SAFETY: the image is valid during this call. Both functions only
+        // read it and cannot throw.
+        let (kind, packed) = unsafe {
+            (
+                sys::fz_compressed_image_type(ctx, raw),
+                sys::fz_image_size(ctx, raw),
+            )
+        };
+        if i64::from(kind) != i64::from(sys::FZ_IMAGE_JPEG) {
+            return;
+        }
+        let int = |v: u32| i32::try_from(v).unwrap_or(0);
+        let picture = SlowPicture {
+            width: int(image.width()),
+            height: int(image.height()),
+            colours: i64::from(image.n()),
+            packed,
+            drawn: (ctm.a.hypot(ctm.b), ctm.c.hypot(ctm.d)),
+        };
+        // Those that are never unpacked whole need no attention.
+        if (0..=6).any(|halvings| picture.fits(halvings)) && self.0.len() < 64 {
+            self.0.push(picture);
+        }
+    }
+}
+
+/// The slow pictures among those that `list` draws.
+pub fn slow_pictures(list: &DisplayList) -> Result<SlowPictures, EngineError> {
+    let error = |e: mupdf::Error| EngineError::Render(e.to_string());
+    let finder = Rc::new(RefCell::new(Finder::default()));
+    let device = Device::from_native(finder.clone()).map_err(error)?;
+
+    list.run(&device, &Matrix::IDENTITY, Rect::INF)
+        .map_err(error)?;
+    drop(device);
+    let found = std::mem::take(&mut finder.borrow_mut().0);
+    Ok(SlowPictures::new(found))
+}
+
+thread_local! {
+    /// The slow pictures of the page that this thread is drawing.
+    static DRAWING: RefCell<Vec<SlowPicture>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" {
+    /// What MuPDF does unless told otherwise. Exported by its library but
+    /// missing in its headers.
+    fn fz_default_image_decode(
+        arg: *mut c_void,
+        width: c_int,
+        height: c_int,
+        halvings: c_int,
+        area: *mut sys::fz_irect,
+    );
+}
+
+/// Makes MuPDF unpack slow pictures whole. To be called before anything is
+/// drawn.
+pub fn share_slow_pictures() {
+    static ONCE: Once = Once::new();
+    // SAFETY: the context is valid. The setting is shared by the contexts of
+    // all threads, and none of them draws yet.
+    ONCE.call_once(|| unsafe {
+        sys::fz_tune_image_decode(context(), Some(choose_area), null_mut());
+    });
+}
+
+/// Asked by MuPDF which part of a picture to unpack. `area` is what it needs.
+///
+/// # Safety
+/// Only to be called by MuPDF, with a valid `area`.
+unsafe extern "C" fn choose_area(
+    arg: *mut c_void,
+    width: c_int,
+    height: c_int,
+    halvings: c_int,
+    area: *mut sys::fz_irect,
+) {
+    // Must not panic: the caller is C.
+    let whole = DRAWING
+        .try_with(|drawing| {
+            drawing.try_borrow().is_ok_and(|pictures| {
+                pictures
+                    .iter()
+                    .any(|p| (p.width, p.height) == (width, height) && p.fits(halvings))
+            })
+        })
+        .unwrap_or(false);
+    // SAFETY: `area` is valid, and MuPDF's own choice takes the same
+    // arguments.
+    unsafe {
+        if whole {
+            *area = sys::fz_irect {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            };
+        } else {
+            fz_default_image_decode(arg, width, height, halvings, area);
+        }
+    }
+}
+
+/// Sets [`DRAWING`] for as long as it exists.
+struct Drawing;
+
+impl Drawing {
+    fn of(pictures: &SlowPictures) -> Self {
+        DRAWING.with(|drawing| drawing.borrow_mut().clone_from(&pictures.0));
+        Self
+    }
+}
+
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        DRAWING.with(|drawing| drawing.borrow_mut().clear());
+    }
+}
+
 /// Owns a pixmap and, while drawing, its device.
 struct Target {
     ctx: *mut sys::fz_context,
@@ -124,8 +347,10 @@ impl Drop for Target {
 }
 
 /// Draws the part `area` of `list`, transformed by `ctm`, on white.
+/// `slow` is what [`slow_pictures`] found in it.
 pub fn rasterize(
     list: &DisplayList,
+    slow: &SlowPictures,
     ctm: &Matrix,
     area: PixelRect,
     cookie: &Cookie,
@@ -136,6 +361,7 @@ pub fn rasterize(
     let (right, bottom) = (int(area.x + area.width)?, int(area.y + area.height)?);
     let bytes = area.width as usize * area.height as usize * 4;
 
+    let _drawing = Drawing::of(slow);
     let ctx = context();
     let rgb = Colorspace::device_rgb();
     let mut target = Target {
@@ -306,7 +532,7 @@ pub fn links(
 /// Keeps MuPDF's cache within bounds. Cheap when it already is.
 pub fn limit_store() {
     // SAFETY: the context is valid on this thread; this never throws.
-    unsafe { sys::fz_shrink_store(context(), STORE_PERCENT) };
+    unsafe { sys::fz_shrink_store(context(), store_percent()) };
 }
 
 #[cfg(test)]
@@ -328,5 +554,57 @@ mod tests {
         cookie.abort();
         // SAFETY: as above.
         assert_eq!(unsafe { (*raw).abort }, 1);
+    }
+
+    fn picture(width: i32, height: i32, colours: i64) -> SlowPicture {
+        SlowPicture {
+            width,
+            height,
+            colours,
+            drawn: (595.0, 842.0),
+            packed: 20 << 20,
+        }
+    }
+
+    #[test]
+    fn slow_pictures_are_unpacked_whole_only_on_their_page() {
+        let part = || sys::fz_irect {
+            x0: 1000,
+            y0: 1000,
+            x1: 1500,
+            y1: 1500,
+        };
+        let asked = |halvings| {
+            let mut area = part();
+            // SAFETY: a valid area.
+            unsafe { choose_area(null_mut(), 2480, 3508, halvings, &mut area) };
+            (area.x0, area.y0, area.x1, area.y1)
+        };
+        let unchanged = (1000, 1000, 1500, 1500);
+        assert_eq!(asked(0), unchanged);
+        {
+            let _drawing = Drawing::of(&SlowPictures::new(vec![picture(2480, 3508, 3)]));
+            assert_eq!(asked(0), (0, 0, 2480, 3508));
+            assert_eq!(asked(3), unchanged, "small once halved");
+        }
+        assert_eq!(asked(0), unchanged);
+    }
+
+    #[test]
+    fn huge_pictures_are_left_alone_until_drawn_small() {
+        let a4 = picture(2480, 3508, 3);
+        assert!(a4.is_shared(4.0) && a4.is_shared(2.0) && !a4.is_shared(0.6 / 2.0));
+        let huge = picture(9920, 14032, 3);
+        assert!(!huge.is_shared(8.0) && huge.is_shared(4.0));
+    }
+
+    #[test]
+    fn cache_has_room_beside_packed_pictures_but_not_without_end() {
+        let few = SlowPictures::new(vec![picture(2480, 3508, 3); 2]);
+        let percent = store_percent();
+        assert!((26..MAX_STORE_PERCENT).contains(&percent), "{percent}");
+        let many = SlowPictures::new(vec![picture(2480, 3508, 3); 50]);
+        assert_eq!(store_percent(), MAX_STORE_PERCENT);
+        drop((few, many));
     }
 }

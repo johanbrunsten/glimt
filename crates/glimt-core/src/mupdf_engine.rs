@@ -30,6 +30,8 @@ pub struct MuPdfDocument {
 /// (still compressed) images.
 pub struct MuPdfPage {
     list: DisplayList,
+    /// Empty for all but scanned pages and the like.
+    slow_pictures: raw::SlowPictures,
     size: PageSize,
     /// Top left corner in page space; normally (0, 0).
     origin: (f32, f32),
@@ -43,6 +45,7 @@ impl PdfEngine for MuPdfEngine {
         source: Source<'_>,
         password: Option<&str>,
     ) -> Result<MuPdfDocument, EngineError> {
+        raw::share_slow_pictures();
         let mut doc = match source {
             Source::Path(path) => {
                 check_readable(path)?;
@@ -176,8 +179,11 @@ impl PdfDocument for MuPdfDocument {
                 .map_err(render_error)
         })?;
         raw::limit_store();
+        // Only a matter of speed.
+        let slow_pictures = raw::slow_pictures(&list).unwrap_or_default();
         Ok(MuPdfPage {
             list,
+            slow_pictures,
             size,
             origin: (bounds.x0, bounds.y0),
         })
@@ -204,10 +210,14 @@ impl PreparedPage for MuPdfPage {
         let (x, y) = self.origin;
         let ctm = Matrix::new(scale, 0.0, 0.0, scale, -x * scale, -y * scale);
         let image = raw::with_cookie(cancel, |cookie| {
-            raw::rasterize(&self.list, &ctm, area, cookie)
+            raw::rasterize(&self.list, &self.slow_pictures, &ctm, area, cookie)
         });
         raw::limit_store();
         image
+    }
+
+    fn shares_picture(&self, scale: f32) -> bool {
+        self.slow_pictures.any_shared(scale)
     }
 
     fn text(&self) -> Result<PageText, EngineError> {
