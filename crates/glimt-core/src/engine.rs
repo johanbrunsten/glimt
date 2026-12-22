@@ -295,9 +295,17 @@ pub trait PreparedPage: Send + Sync + 'static {
 
     /// Whether rendering at `scale` starts with unpacking a large picture
     /// that all areas of the page then share. Areas rendered at the same
-    /// time would each unpack it, so one should go first.
-    fn shares_picture(&self, _scale: f32) -> bool {
+    /// time would each unpack it, so one should go first: [`Self::unpack`].
+    ///
+    /// `first_view` is true until the reader has seen something sharp. Some
+    /// pictures can be read in part, which is then the quickest.
+    fn shares_picture(&self, _scale: f32, _first_view: bool) -> bool {
         false
+    }
+
+    /// Unpacks the shared picture for all areas rendered at `scale`.
+    fn unpack(&self, _scale: f32, _cancel: &CancelToken) -> Result<(), EngineError> {
+        Ok(())
     }
 
     /// Extracts the text. The same page always gives the same text.

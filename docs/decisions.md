@@ -416,4 +416,25 @@ Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler �
 - Samma sak för förlustfria bilder (Flate): hoppen blev långsammare, 66 → 91 ms.
 - Två uppackningar samtidigt: jämnare när två sidor syns, men 506–518 MB minne.
 
-**Inte gjort:** JPEG 2000, JBIG2 och fax-komprimerade skanningar ritas som förut. Riktiga skanningar är inte mätta.
+**Inte gjort:** JPEG 2000 och JBIG2 ritas som förut. Riktiga JPEG-skanningar är inte mätta.
+
+## D-027 Fax-komprimerade ritningar (2026-12-22)
+
+**Underlag:** 58 skannade ritningar från användaren, alla CCITT grupp 4 på en sida, oftast cirka 11 000 × 7 500 bildpunkter. Filerna finns bara lokalt.
+
+**Val**
+- Samma metod som för JPEG (D-026), med ett undantag: tills den första vyn är skarp ritas rutorna var för sig som förut (`DocumentWorker::first_view_done`). Överst på sidan behöver bara en liten del av bilden läsas, och utan undantaget öppnades mindre ritningar cirka 25 ms långsammare.
+- Uppackningen är ett eget steg, `PreparedPage::unpack`, som ritar en enda bildpunkt av bilden.
+- Bilder över 40 MB uppackade ritas som förut. Det gäller de största ritningarna i hög zoom.
+
+**Mätt** (M1 Pro, 24 av ritningarna i en fil, `--measure-scroll`, två körningar av varje):
+
+| | Före | Efter |
+|---|---|---|
+| Hopp till skarp sida, median | 79–83 ms | 32–33 ms |
+| Hopp till skarp sida, längsta | 158 ms | 142–217 ms |
+| Tom sida vid snabb scroll | 46–47 % | 4–5 % |
+| Processortid för hela mätningen | 32 s | 16 s |
+| Minne, topp | 359–360 MB | 368–379 MB |
+
+Öppning av fyra av originalfilerna är oförändrad inom mätfelet (58–159 ms).

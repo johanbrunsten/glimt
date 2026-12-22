@@ -395,8 +395,8 @@ fn tiles_of_a_scanned_page_join() {
     let doc = MuPdfEngine.open(Source::Bytes(&scanned()), None).unwrap();
     let c = CancelToken::default();
     let page = doc.prepare_page(0, &c).unwrap();
-    assert!(page.shares_picture(1.5) && page.shares_picture(3.0));
-    assert!(!page.shares_picture(0.2), "small enough to be quick");
+    assert!(page.shares_picture(1.5, true) && page.shares_picture(3.0, false));
+    assert!(!page.shares_picture(0.2, false), "small enough to be quick");
 
     for scale in [1.0, 1.5, 2.0] {
         let whole = page.size().pixels(scale);
@@ -417,7 +417,7 @@ fn tiles_of_a_scanned_page_join() {
     }
 
     let text = MuPdfEngine.open(Source::Bytes(SELFTEST_PDF), None).unwrap();
-    assert!(!text.prepare_page(0, &c).unwrap().shares_picture(3.0));
+    assert!(!text.prepare_page(0, &c).unwrap().shares_picture(3.0, false));
 }
 
 /// Pages that all start with a picture to unpack.
@@ -429,6 +429,9 @@ struct Scans {
     open_gate: Mutex<bool>,
     changed: Condvar,
     started: Mutex<Vec<PixelRect>>,
+    unpacked: AtomicUsize,
+    /// Tiles are quick on their own in the first view.
+    fax: bool,
 }
 
 impl PdfEngine for ScanEngine {
@@ -458,8 +461,12 @@ impl PreparedPage for ScanEngine {
     fn size(&self) -> PageSize {
         PageSize::A4
     }
-    fn shares_picture(&self, _: f32) -> bool {
-        true
+    fn shares_picture(&self, _: f32, first_view: bool) -> bool {
+        !(self.0.fax && first_view)
+    }
+    fn unpack(&self, _: f32, _: &CancelToken) -> Result<(), EngineError> {
+        self.0.unpacked.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
     fn render(&self, _: f32, area: PixelRect, _: &CancelToken) -> Result<RgbaImage, EngineError> {
         self.0.started.lock().unwrap().push(area);
@@ -499,5 +506,80 @@ fn one_tile_unpacks_the_picture_while_previews_go_on() {
     while !left.is_empty() {
         let job = rendered(&w);
         left.retain(|j| *j != job);
+    }
+    assert_eq!(scans.unpacked.load(Ordering::SeqCst), 2, "once per page");
+}
+
+/// Fax pictures are only unpacked whole once the reader sees something.
+#[test]
+fn the_first_view_of_a_fax_waits_for_nothing() {
+    let engine = ScanEngine(Arc::new(Scans {
+        fax: true,
+        open_gate: Mutex::new(true),
+        ..Default::default()
+    }));
+    let scans = engine.0.clone();
+    let w = spawn(engine, "x".into());
+    let tile = |x| RenderJob::new(0, 1.0, rect(x, 0, 10, 10));
+    let unpacked = || scans.unpacked.load(Ordering::SeqCst);
+
+    w.want(vec![tile(0), tile(10)]);
+    rendered(&w);
+    rendered(&w);
+    assert_eq!(unpacked(), 0);
+
+    w.first_view_done();
+    w.want(vec![tile(20), tile(30)]);
+    rendered(&w);
+    rendered(&w);
+    assert_eq!(unpacked(), 1);
+}
+
+/// A scanned drawing in fax compression (CCITT group 4) looks the same
+/// before and after it is unpacked whole.
+#[test]
+fn fax_pictures_look_the_same_when_unpacked() {
+    let (width, height) = (2480, 3508);
+    // First row: 64 white, 64 black, the rest white. The others: the same.
+    let mut bits = String::from("001 11011 00110101 0000001111 0000110111 1").replace(' ', "");
+    bits.push_str(&"111".repeat(height - 1));
+    bits.push_str("000000000001000000000001");
+    let hex: String = bits
+        .as_bytes()
+        .chunks(4)
+        .map(|c| {
+            let digit = c.iter().fold(0, |n, b| n * 2 + u32::from(b - b'0'));
+            char::from_digit(digit << (4 - c.len()), 16).unwrap()
+        })
+        .collect();
+    let pdf = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 620 877] /Contents 4 0 R\n\
+         /Resources << /XObject << /I 5 0 R >> >> >>\nendobj\n\
+         4 0 obj\n<< /Length 30 >>\nstream\nq 620 0 0 877 0 0 cm /I Do Q  \nendstream\nendobj\n\
+         5 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height}\n\
+         /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter [/ASCIIHexDecode /CCITTFaxDecode]\n\
+         /DecodeParms [null << /K -1 /Columns {width} >>] /Length {} >>\n\
+         stream\n{hex}>\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n",
+        hex.len() + 1
+    );
+    let doc = MuPdfEngine
+        .open(Source::Bytes(pdf.as_bytes()), None)
+        .unwrap();
+    let c = CancelToken::default();
+    let page = doc.prepare_page(0, &c).unwrap();
+    assert!(page.shares_picture(4.0, false) && !page.shares_picture(4.0, true));
+
+    let areas = [rect(0, 0, 512, 512), rect(0, 2560, 512, 512)];
+    let draw = || areas.map(|a| page.render(4.0, a, &c).unwrap());
+    let before = draw();
+    page.unpack(4.0, &c).unwrap();
+    let after = draw();
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a.pixel(96, 300), Some([0, 0, 0, 255]));
+        assert_eq!(a.pixel(300, 300), Some([255; 4]));
+        let same = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 2;
+        assert!(a.pixels.iter().zip(&b.pixels).all(same));
     }
 }
