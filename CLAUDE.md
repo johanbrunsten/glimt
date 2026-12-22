@@ -15,6 +15,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
 - Kommandon (D-028): namn, kortkommandon och menyer finns bara i `glimt-app/src/commands.rs` och körs av `GlimtApp::run`. Macs menyrad görs i `macos_open.rs`, Windows menyrad ritas i fönstret. Ikoner i `icons.rs`. De svävande knapparna får aldrig dölja dokumentets slut (`view::ROOM`).
 - Utseende (D-020, D-028): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
+- Rörelse (D-030): egui:s `animation_time` styr allt och är 0 om systemet vill ha mindre rörelse. Zoom via knapp eller tangent går genom `Document::glide_zoom`; anropa `settle` innan något annat flyttar vyn.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Storlek (D-025): beroenden byggs med `opt-level = "s"` utom undantagen i `Cargo.toml`. Slå inte på eframes `clipboard`; urklipp går via `clipboard.rs`. Typsnitten är delmängder (`scripts/subset-fonts.sh`).
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).

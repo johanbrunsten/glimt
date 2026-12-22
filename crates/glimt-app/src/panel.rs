@@ -17,13 +17,19 @@ pub enum Panel {
     Search,
 }
 
-impl Panel {
-    /// Thumbnails need less room than text does.
-    pub fn width(self) -> f32 {
-        match self {
-            Self::Pages => 216.0,
-            Self::Outline | Self::Search => 290.0,
-        }
+/// The width of the panel, the same for all of them. The reader can change
+/// it within limits.
+pub const WIDTH: f32 = 250.0;
+const NARROWEST: f32 = 216.0;
+const WIDEST: f32 = 420.0;
+
+/// A width that is allowed in a window of this width.
+pub fn allowed_width(width: f32, window: f32) -> f32 {
+    let most = WIDEST.min(window / 2.0).max(NARROWEST);
+    if width.is_finite() {
+        width.clamp(NARROWEST, most)
+    } else {
+        WIDTH
     }
 }
 
@@ -36,14 +42,23 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
     ui.painter().rect_filled(row, 9.0, sunken);
     let inner = row.shrink(3.0);
     let width = inner.width() / 3.0;
-    for (n, (panel, name)) in [
+    let panels = [
         (Panel::Pages, strings::PANEL_PAGES),
         (Panel::Outline, strings::PANEL_OUTLINE),
         (Panel::Search, strings::SEARCH),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    // The mark slides to the one that is chosen.
+    let place = panels.iter().position(|(p, _)| *p == shown).unwrap_or(0) as f32;
+    let time = ui.style().animation_time * 0.75;
+    let id = ui.scope_id().with("chosen panel");
+    let place = ui.ctx().animate_value_with_time(id, place, time);
+    let mark = Rect::from_min_size(
+        inner.min + vec2(width * place, 0.0),
+        vec2(width, inner.height()),
+    );
+    let raised = theme::raised_choice(ui.visuals());
+    ui.painter().rect_filled(mark, 7.0, raised);
+    for (n, (panel, name)) in panels.into_iter().enumerate() {
         let min = inner.min + vec2(width * n as f32, 0.0);
         let rect = Rect::from_min_size(min, vec2(width, inner.height()));
         let id = ui.scope_id().with(("panel", n));
@@ -57,9 +72,6 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
             visuals.weak_text_color()
         };
         let painter = ui.painter();
-        if active {
-            painter.rect_filled(rect, 7.0, theme::raised_choice(visuals));
-        }
         if response.has_focus() {
             icons::focus_ring(painter, rect, visuals);
         }
@@ -76,6 +88,8 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
 /// Largest side of a thumbnail, and the height of a row of them.
 const THUMBNAIL: f32 = 150.0;
 const THUMBNAIL_ROW: f32 = THUMBNAIL + 34.0;
+/// With room for two of this width, the pages are shown two and two.
+const THUMBNAIL_COLUMN: f32 = 140.0;
 /// Names of the lists, for [`Shown`]. They go with the id of the document,
 /// except the matches: all documents share that list.
 pub const PAGES: &str = "pages";
@@ -92,23 +106,41 @@ pub fn pages(ui: &mut egui::Ui, doc: &mut Document, look: &Look, follow: bool) -
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("thumbnails", doc.id))
         .auto_shrink(false);
-    if follow {
+    let columns = if ui.available_width() >= 2.0 * THUMBNAIL_COLUMN {
+        2
+    } else {
+        1
+    };
+    let rows = count.div_ceil(columns);
+    // Other columns, other rows: find the page again.
+    let id = egui::Id::unique("thumbnail columns");
+    let before = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, columns), columns));
+    if follow || before != columns {
         // Not drawn before, or for another document: nothing is in view.
         let shown = Shown::load(ui.ctx(), (PAGES, doc.id)).unwrap_or(Shown {
             offset: f32::INFINITY,
             height: ui.available_height(),
         });
-        if let Some(offset) = shown.reveal(current, THUMBNAIL_ROW, count) {
+        if let Some(offset) = shown.reveal(current / columns, THUMBNAIL_ROW, rows) {
             area = area.vertical_scroll_offset(offset);
         }
     }
     let mut clicked = None;
-    let output = area.show_rows(ui, THUMBNAIL_ROW, count, |ui, rows| {
-        for page in rows {
+    let output = area.show_rows(ui, THUMBNAIL_ROW, rows, |ui, rows| {
+        for row in rows {
             let size = vec2(ui.available_width(), THUMBNAIL_ROW);
-            let (cell, _) = ui.allocate_exact_size(size, Sense::empty());
-            if thumbnail(ui, doc, look, page, cell, page == current, side) {
-                clicked = Some(page);
+            let (line, _) = ui.allocate_exact_size(size, Sense::empty());
+            let size = vec2(size.x / columns as f32, size.y);
+            for column in 0..columns {
+                let page = row * columns + column;
+                if page >= count {
+                    break;
+                }
+                let corner = line.min + vec2(size.x * column as f32, 0.0);
+                let cell = Rect::from_min_size(corner, size);
+                if thumbnail(ui, doc, look, page, cell, page == current, side) {
+                    clicked = Some(page);
+                }
             }
         }
     });
@@ -173,7 +205,7 @@ fn thumbnail(
         egui::WidgetInfo::selected(egui::Role::Button, true, current, label.clone())
     });
 
-    let room = vec2(cell.width() - 40.0, THUMBNAIL - 8.0);
+    let room = vec2(cell.width() - 32.0, THUMBNAIL - 8.0);
     let scale = (room.x / size.width).min(room.y / size.height);
     let paper = vec2(size.width, size.height) * scale;
     let middle = pos2(cell.center().x, cell.min.y + 9.0 + room.y / 2.0);

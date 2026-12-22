@@ -456,3 +456,14 @@ Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler �
 **Mätt** (M1 Pro, två körningar av varje, mot 0.1.2): text är oförändrad (119–120 fps, hopp 33 ms, första sidan 42 ms) och starten lika snabb. Programfilen är 83 kB större.
 
 Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället för 25 ms. Orsaken är att dokumentytan är 26 punkter högre, så att ofta två ritningar syns i stället för en. Med lika stor yta är versionerna lika: 25–33 ms i den mindre ytan och 117–121 ms i den större. Ritningar med en enda sida påverkas inte.
+
+## D-030 Sidopanelens bredd, sidhopp och rörelse (2026-12-22)
+
+**Underlag:** användarens synpunkter efter prov av D-028 på macOS.
+
+- **Sidopanelen är lika bred i alla vyer**, 250 punkter, och kan dras mellan 216 och 420 (högst halva fönstret). Dubbelklick på kanten återställer. Bredden sparas som `panel-width`. Detta ersätter de två bredderna i D-028. Från cirka 304 punkter visas sidorna två i bredd.
+- **Bladet ligger lika högt med och utan sidopanel**, så att flikarna bara flyttar sig i sidled.
+- **Mellanslag och Page Down går exakt en sida med Anpassa sida.** I alla andra lägen går de 90 % av fönstrets höjd, så att de sista raderna syns kvar (användarens val).
+- **Rörelse:** zoom med knapp eller tangent, sidopanelen, valet i den och knapparna för nästa och föregående sida. Nyp och scroll följer fingrarna som förut. Vid zoom beställs skarpa sidor för slutläget direkt, så rörelsen försenar dem inte.
+- **Zoomen rör sig som en fjäder utan översväng** och behåller farten när ett nytt steg kommer innan det förra är klart. Den första versionen startade om vid varje klick. Under rörelsen avrundas inga lägen till hela pixlar, och de skarpa rutorna för slutläget visas samtidigt först när rörelsen är klar. Tidigare byttes de in en och en i fel storlek, så att texten hoppade upp till 10 punkter. Bildfrekvensen var inte orsaken: `zoom_steps` i `--measure-scroll` gav cirka 120 bilder/s både före och efter (M1 Pro, en körning var).
+- **Ingen rörelse** om systemet är inställt på det ("Minska rörelse" på macOS, animeringseffekter av på Windows). Läses vid start. Styrs av egui:s `animation_time`; testerna sätter den till 0.

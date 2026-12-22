@@ -71,6 +71,8 @@ pub struct State {
     /// `None` follows the theme.
     pub pages: Option<PageMode>,
     pub panel: Option<Panel>,
+    /// Only what the reader has chosen.
+    pub panel_width: Option<f32>,
     pub window: Option<Window>,
     pub tabs: Vec<String>,
     pub active: usize,
@@ -90,6 +92,7 @@ impl Default for State {
             theme: ThemePreference::System,
             pages: None,
             panel: None,
+            panel_width: None,
             window: None,
             tabs: Vec::new(),
             active: 0,
@@ -149,6 +152,10 @@ impl State {
                 "theme" => state.theme = value(&THEMES, rest).unwrap_or(state.theme),
                 "pages" => state.pages = value(&MODES, rest),
                 "panel" => state.panel = value(&PANELS, rest),
+                "panel-width" => {
+                    let width = rest.parse().ok().filter(|w: &f32| w.is_finite());
+                    state.panel_width = width;
+                }
                 "window" => state.window = parse_window(rest).or(state.window),
                 "restoring" => state.restoring = true,
                 "active" => state.active = rest.parse().unwrap_or(0),
@@ -184,6 +191,9 @@ impl State {
         }
         if let Some(name) = self.panel.and_then(|p| name(&PANELS, &p)) {
             writeln!(out, "panel {name}")?;
+        }
+        if let Some(width) = self.panel_width {
+            writeln!(out, "panel-width {width:.0}")?;
         }
         if let Some(w) = self.window {
             let state = if w.maximized { "maximized" } else { "normal" };
@@ -610,6 +620,7 @@ mod tests {
             theme: ThemePreference::Dark,
             pages: Some(PageMode::Sepia),
             panel: Some(Panel::Outline),
+            panel_width: Some(300.0),
             window: Some(Window {
                 position: Some(pos2(-1200.5, 30.0)),
                 size: vec2(1100.0, 800.0),
