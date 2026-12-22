@@ -5,7 +5,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Ändrat
-- Programfilen är cirka 10 % mindre.
+- Programfilen är mindre: cirka 10 % på macOS och 5 % på Windows.
 
 ## [0.1.1] - 2026-12-21
 

@@ -371,7 +371,16 @@ Releasen innehåller `glimt-windows-x64.zip` med `glimt.exe` i stället för exe
 
 ## D-025 Mindre programfil (2026-12-22)
 
-**Mätt (macOS arm64):** 13 757 968 → 12 370 240 byte (−1,39 MB, −10 %).
+**Mätt**
+
+| | Före (0.1.1) | Efter |
+|---|---|---|
+| macOS, programfil | 13 757 968 byte | 12 370 240 byte (−10 %) |
+| macOS, zip | 7,2 MB | 6,5 MB |
+| Windows, programfil | 18 969 088 byte | 17 999 360 byte (−5 %) |
+| Windows, zip | 9,4 MB | 9,0 MB |
+
+Hastigheten på macOS (M1 Pro, `text-1000`, två körningar av varje) är oförändrad: 119–120 fps, hopp till skarp sida 33 ms, första sidan 42–44 ms, sökning 3,7 ms. På Windows är hastigheten inte mätt.
 
 **Val**
 - **Beroenden optimeras för storlek** (`opt-level = "s"`), utom de som arbetar när sidor ritas, scrollas eller genomsöks. Undantagen står i `Cargo.toml`. Med alla beroenden på `s` blir filen cirka 0,9 MB mindre till, men de tyngsta bildrutorna tog 5,4–6,0 ms i stället för 4,0–4,6 ms.
