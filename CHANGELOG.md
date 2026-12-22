@@ -2,7 +2,7 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-22
 
 ### Nytt
 - Nytt utseende: flikarna och dokumentet på ett blad, sidopanelen bredvid, och knapparna för sida och zoom svävande över sidan.
