@@ -49,7 +49,7 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
     ];
     // The mark slides to the one that is chosen.
     let place = panels.iter().position(|(p, _)| *p == shown).unwrap_or(0) as f32;
-    let time = ui.style().animation_time * 1.5;
+    let time = ui.style().animation_time * 0.75;
     let id = ui.scope_id().with("chosen panel");
     let place = ui.ctx().animate_value_with_time(id, place, time);
     let mark = Rect::from_min_size(

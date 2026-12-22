@@ -897,8 +897,9 @@ impl GlimtApp {
 
     /// Page number, fit and zoom, over the lower corners of the pages.
     fn floating(&mut self, ui: &mut egui::Ui, area: egui::Rect, status: Status) -> Option<Command> {
-        let view = self.tabs.current()?.view.as_ref()?;
-        let (page, count, zoom) = (view.current_page(), view.page_count(), view.zoom());
+        let doc = self.tabs.current()?;
+        let (view, zoom) = (doc.view.as_ref()?, doc.zoom()?);
+        let (page, count) = (view.current_page(), view.page_count());
         let mut chosen = None;
         const PAD: f32 = 4.0;
         const PERCENT: f32 = 58.0;
@@ -1844,6 +1845,8 @@ mod tests {
         app: GlimtApp,
         /// Physical pixels per point and window size, as the OS reports them.
         size: egui::Vec2,
+        /// Where pictures were drawn in the last frame.
+        images: Vec<egui::Rect>,
         /// Last: dropped after the app.
         _finish: Finish,
     }
@@ -1891,6 +1894,7 @@ mod tests {
                 frame: eframe::Frame::_new_kittest(),
                 app,
                 size: egui::vec2(800.0, 600.0),
+                images: Vec::new(),
                 _finish: Finish,
             }
         }
@@ -1904,6 +1908,14 @@ mod tests {
             edit(&mut input);
             let (app, frame) = (&mut self.app, &mut self.frame);
             let mut output = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
+            let images = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            });
+            self.images = images.collect();
             // Nothing is drawn; egui insists that texture uploads are handled.
             output.textures_delta.clear();
         }
@@ -2667,14 +2679,14 @@ mod tests {
     }
 
     #[test]
-    fn space_moves_one_whole_screen() {
+    fn space_leaves_some_of_the_last_screen() {
         let file = Pages::new("space", 50);
         let mut h = Harness::new(vec![file.0.clone()]);
         h.until_sharp();
         h.key(Key::Space);
         h.until("scrolled", |a| {
             let view = a.tabs.current().and_then(|d| d.view.as_ref());
-            view.is_some_and(|v| (v.y() - f64::from(v.viewport().y)).abs() < 0.5)
+            view.is_some_and(|v| (v.y() - 0.9 * f64::from(v.viewport().y)).abs() < 0.5)
         });
         h.shortcut(Modifiers::SHIFT, Key::Space);
         h.until("back", |a| {
@@ -2899,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn space_moves_exactly_one_page_when_it_fits() {
+    fn space_moves_exactly_one_page_with_whole_pages() {
         let file = Pages::new("pagewise", 9);
         let mut h = Harness::new(vec![file.0.clone()]);
         h.until_sharp();
@@ -3025,5 +3037,65 @@ mod tests {
             h.click(egui::pos2(x, 54.0 + y + 80.0));
             assert_eq!(h.view().current_page(), page);
         }
+    }
+
+    #[test]
+    fn pages_grow_with_their_frame_while_zooming() {
+        let file = Pages::new("in-step", 3);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+        let mut moving = 0;
+        for command in [Command::ZoomIn, Command::ZoomIn, Command::ZoomOut] {
+            h.command(command);
+            for _ in 0..24 {
+                // As long as a frame takes: sharp tiles arrive on the way.
+                std::thread::sleep(Duration::from_millis(16));
+                let before = h.view().zoom();
+                h.step(|_| {});
+                moving += usize::from(h.view().zoom() != before);
+                let page = h.view().place(0);
+                for image in &h.images {
+                    let left = f64::from(image.min.x) - page.x;
+                    let right = f64::from(image.max.x) - page.x - page.width;
+                    assert!(
+                        left > -1.0 && right < 1.0,
+                        "{command:?}: {left} and {right} outside the page"
+                    );
+                }
+            }
+        }
+        assert!(moving > 20, "{moving}");
+    }
+
+    #[test]
+    fn quick_zoom_steps_are_one_even_movement() {
+        let file = Pages::new("even", 3);
+        let mut h = Harness::new(vec![file.0.clone()]);
+        h.until_sharp();
+        h.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+        // A new step while the last one is on its way: the zoom never stops
+        // or jerks in between.
+        let mut rates = Vec::new();
+        let mut last = h.view().zoom();
+        for frame in 0..60 {
+            if frame % 8 == 0 && frame < 32 {
+                h.command(Command::ZoomIn);
+            } else {
+                h.step(|_| {});
+            }
+            let zoom = h.view().zoom();
+            rates.push((zoom / last).ln());
+            last = zoom;
+        }
+        let mut still = Harness::new(vec![file.0.clone()]);
+        still.until_sharp();
+        for _ in 0..4 {
+            still.command(Command::ZoomIn);
+        }
+        assert_eq!(last, still.view().zoom());
+        assert!(rates[1..24].iter().all(|r| *r > 0.001), "{rates:?}");
+        let jerk = rates.windows(2).map(|r| (r[1] - r[0]).abs());
+        assert!(jerk.fold(0.0, f64::max) < 0.035, "{rates:?}");
     }
 }

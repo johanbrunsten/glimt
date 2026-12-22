@@ -23,8 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long a zoom with a button or a key takes to show, in seconds.
-const ZOOM_TIME: f64 = 0.2;
 /// The keys that scroll.
 const MOVING: [Key; 9] = [
     Key::Space,
@@ -159,8 +157,10 @@ pub struct Document {
     pending: Option<(f32, Instant)>,
     /// Distance left to scroll smoothly.
     glide: f64,
-    /// A zoom on its way, and how much of it is done.
-    motion: Option<(Motion, f64)>,
+    /// A zoom on its way.
+    motion: Option<Motion>,
+    /// All of the window was sharp at `scale`.
+    covered: bool,
     /// +1.0 when last scrolled down, -1.0 when up.
     direction: f64,
     last_y: f64,
@@ -211,6 +211,7 @@ impl Document {
             pending: None,
             glide: 0.0,
             motion: None,
+            covered: false,
             direction: 1.0,
             last_y: 0.0,
             thumbs: Vec::new(),
@@ -352,7 +353,7 @@ impl Document {
 
     /// Ends a zoom that is on its way.
     fn settle(&mut self) {
-        if let (Some((motion, _)), Some(view)) = (self.motion.take(), &mut self.view) {
+        if let (Some(motion), Some(view)) = (self.motion.take(), &mut self.view) {
             view.set_position(motion.end);
         }
     }
@@ -363,12 +364,17 @@ impl Document {
         let Some(view) = &mut self.view else { return };
         let shown = view.position();
         // The next step counts from where the last one ends.
-        if let Some((motion, _)) = self.motion.take() {
+        let before = self.motion.take();
+        if let Some(motion) = &before {
             view.set_position(motion.end);
         }
         change(view);
         if view.position() != shown {
-            self.motion = Some((view.motion_from(shown), 0.0));
+            self.motion = Some(view.motion_from(shown, before));
+            // What is sharp now fills in on the way.
+            if self.covered {
+                self.old_scale = self.scale;
+            }
         }
     }
 
@@ -379,6 +385,12 @@ impl Document {
         if let Some(view) = &self.view {
             self.glide = view.page_step(self.glide, down);
         }
+    }
+
+    /// The zoom, or the one it is on its way to.
+    pub fn zoom(&self) -> Option<f64> {
+        let view = self.view.as_ref()?;
+        Some(self.motion.map_or(view.zoom(), |m| m.end.zoom))
     }
 
     pub fn go_to_page(&mut self, page: usize) {
@@ -818,12 +830,10 @@ impl Document {
         }
         let Some(view) = &mut self.view else { return };
         view.resize(area.size());
-        if let Some((motion, part)) = &mut self.motion {
+        if let Some(motion) = &mut self.motion {
             let dt = ctx.input(|i| f64::from(i.stable_dt)).min(1.0 / 30.0);
-            *part += dt / ZOOM_TIME;
-            if *part < 1.0 && animated(ctx) {
-                // Fast at first, then slower.
-                view.move_along(motion, 1.0 - (1.0 - *part).powi(3));
+            if motion.advance(dt) && animated(ctx) {
+                view.move_along(motion);
                 ctx.request_repaint();
             } else {
                 view.set_position(motion.end);
@@ -844,7 +854,7 @@ impl Document {
 
         let ppp = f64::from(ctx.pixels_per_point());
         // Sharp pages are made for where a zoom ends, not for the way there.
-        let zoom = self.motion.map_or(view.zoom(), |(m, _)| m.end.zoom);
+        let zoom = self.motion.map_or(view.zoom(), |m| m.end.zoom);
         let exact = (zoom * ppp) as f32;
         match (self.scale, self.pending) {
             (Some(scale), _) if scale == exact => self.pending = None,
@@ -853,7 +863,13 @@ impl Document {
                 match ZOOM_DEBOUNCE.checked_sub(since.elapsed()) {
                     Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
                     _ => {
-                        self.old_scale = self.scale.replace(exact);
+                        // What fills in must cover the window: not a scale
+                        // that was left before it was done.
+                        let last = self.scale.replace(exact);
+                        if self.covered || self.old_scale.is_none() {
+                            self.old_scale = last;
+                        }
+                        self.covered = false;
                         self.pending = None;
                     }
                 }
@@ -924,6 +940,7 @@ impl Document {
             }
             blank |= !has_preview && !complete;
         }
+        self.covered = sharp.is_empty() && !blank;
         self.quality = if blank {
             Quality::Blank
         } else if !steady || !sharp.is_empty() {
@@ -1001,7 +1018,9 @@ impl Document {
         };
         let ppp = f64::from(ui.ctx().pixels_per_point());
         let painter = ui.painter_at(area);
-        let steady = self.pending.is_none();
+        // Texels meet pixels only where a zoom has come to rest.
+        let resting = self.motion.is_none();
+        let steady = self.pending.is_none() && resting;
         let texture = |job: &RenderJob| self.cache.texture(job).filter(|t| look.has(*t));
         let edge = if ui.visuals().dark_mode {
             ui.visuals().widgets.noninteractive.bg_stroke.color
@@ -1012,7 +1031,7 @@ impl Document {
         for page in view.visible() {
             let size = view.size(page);
             let placed = view.place(page);
-            let frame = page_frame(area, placed, ppp);
+            let frame = page_frame(area, placed, resting.then_some(ppp));
             painter.rect_filled(frame.expand(1.0), 0.0, edge);
             painter.rect_filled(frame, 0.0, look.paper());
             if self.failed.contains(&page) {
@@ -1042,9 +1061,18 @@ impl Document {
             if !complete {
                 let preview = tiles::preview(page, size);
                 layers.push((preview.area, preview));
+            }
+            // On the way the old tiles stay on top, and all the new ones show
+            // at once at the end. Otherwise the text would flicker.
+            if !resting {
+                layers.extend(layer(scale));
+            }
+            if !complete {
                 layers.extend(self.old_scale.into_iter().flat_map(&layer));
             }
-            layers.extend(layer(scale));
+            if resting {
+                layers.extend(layer(scale));
+            }
             let mut tiles = Vec::new();
             for (whole, job) in layers {
                 if let Some(texture) = texture(&job) {
@@ -1104,9 +1132,10 @@ impl Document {
     }
 }
 
-/// The page's rectangle on screen, starting on a whole physical pixel.
-fn page_frame(area: Rect, p: Placed, ppp: f64) -> Rect {
-    let snap = |v: f64| ((v * ppp).round() / ppp) as f32;
+/// The page's rectangle on screen. Starts on a whole physical pixel, given
+/// their number per point: not while it moves, which would make it shake.
+fn page_frame(area: Rect, p: Placed, ppp: Option<f64>) -> Rect {
+    let snap = |v: f64| ppp.map_or(v, |ppp| (v * ppp).round() / ppp) as f32;
     let min = pos2(
         snap(f64::from(area.min.x) + p.x),
         snap(f64::from(area.min.y) + p.y),
@@ -1240,7 +1269,7 @@ mod tests {
             width: 768.0,
             height: 1086.8,
         };
-        let frame = page_frame(area, placed, ppp);
+        let frame = page_frame(area, placed, Some(ppp));
         let scale = (768.0 / 595.0 * ppp) as f32;
         let whole = PageSize::A4.pixels(scale);
         let mut right = None;
