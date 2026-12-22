@@ -34,6 +34,48 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
+# Dependencies are optimised for size, except those that work while pages are
+# drawn, scrolled or searched (D-025). mupdf-sys must stay at 3: "s" makes it
+# build the whole of MuPDF for size.
+[profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.mupdf-sys]
+opt-level = 3
+[profile.release.package.mupdf]
+opt-level = 3
+[profile.release.package.unicode-normalization]
+opt-level = 3
+[profile.release.package.egui]
+opt-level = 3
+[profile.release.package.epaint]
+opt-level = 3
+[profile.release.package.emath]
+opt-level = 3
+[profile.release.package.ecolor]
+opt-level = 3
+[profile.release.package.eframe]
+opt-level = 3
+[profile.release.package.egui-winit]
+opt-level = 3
+[profile.release.package.egui-wgpu]
+opt-level = 3
+[profile.release.package.wgpu]
+opt-level = 3
+[profile.release.package.wgpu-core]
+opt-level = 3
+[profile.release.package.wgpu-hal]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.hashbrown]
+opt-level = 3
+[profile.release.package.smallvec]
+opt-level = 3
+
 # Dependencies (MuPDF above all) optimised in dev builds: fast enough to
 # use, and mupdf-sys then builds its Release configuration on Windows,
 # which keeps the CRT consistent with _CL_=/MT (see .cargo/config.toml).

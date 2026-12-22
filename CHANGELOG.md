@@ -2,6 +2,11 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
+## [Unreleased]
+
+### Ändrat
+- Programfilen är cirka 10 % mindre.
+
 ## [0.1.1] - 2026-12-21
 
 ### Ändrat

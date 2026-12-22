@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod dialog;
 mod document;
 mod external;
@@ -254,6 +255,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         smoke_duration,
         smoke_screenshot: std::env::var_os("GLIMT_SMOKE_SCREENSHOT").map(PathBuf::from),
         smoke_search: std::env::var("GLIMT_SMOKE_SEARCH").ok(),
+        smoke_clipboard: std::env::var("GLIMT_SMOKE_CLIPBOARD").ok(),
         measure_open: args.measure_open,
         measure_scroll: args.measure_scroll,
         measure_tabs: args.measure_tabs,
