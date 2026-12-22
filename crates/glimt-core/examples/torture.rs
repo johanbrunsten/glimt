@@ -10,6 +10,7 @@
 use glimt_core::{finish_threads, DocumentWorker, EngineError, Event, MuPdfEngine, Query};
 use glimt_core::{PageSize, PixelRect, RenderJob};
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(40);
@@ -31,7 +32,7 @@ fn run() -> i32 {
         .and_then(|n| n.to_str()?.parse().ok())
         .unwrap_or(20);
     let started = Instant::now();
-    let worker = match DocumentWorker::spawn(MuPdfEngine, path.into(), || {}) {
+    let worker = match DocumentWorker::spawn(MuPdfEngine, PathBuf::from(path), || {}) {
         Ok(worker) => worker,
         Err(e) => {
             eprintln!("thread: {e}");

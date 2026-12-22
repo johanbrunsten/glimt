@@ -456,3 +456,19 @@ Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler �
 **Mätt** (M1 Pro, två körningar av varje, mot 0.1.2): text är oförändrad (119–120 fps, hopp 33 ms, första sidan 42 ms) och starten lika snabb. Programfilen är 83 kB större.
 
 Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället för 25 ms. Orsaken är att dokumentytan är 26 punkter högre, så att ofta två ritningar syns i stället för en. Med lika stor yta är versionerna lika: 25–33 ms i den mindre ytan och 117–121 ms i den större. Ritningar med en enda sida påverkas inte.
+
+## D-029 Mejlbilagor som släpps i fönstret (2026-12-22)
+
+**Problem:** en bilaga som dras från ett mejlprogram är ingen fil. winit tar bara emot sökvägar, så inget hände.
+
+**Val**
+- **Bilagan öppnas ur minnet** (`Input::Memory`, högst 1 GB). Den hamnar inte i Senaste och öppnas inte igen vid nästa start, eftersom det inte finns någon fil att öppna. Två bilagor med samma namn blir två flikar.
+- **Windows:** en egen mottagare (`windows_drop.rs`) ersätter winits, eftersom ett fönster bara kan ha en. Den tar sökvägar (`CF_HDROP`) först, annars namnlista och innehåll (`FileGroupDescriptorW`, `FileContents`) som ström eller minnesblock. Inget skrivs till disk.
+- **Innehållet läses på UI-tråden på Windows**, ett undantag från regeln att den aldrig blockeras: avsändaren får ta tillbaka innehållet när `Drop` har svarat.
+- **macOS:** Mail och andra program lämnar ett löfte om en fil (`NSFilePromiseReceiver`) och skriver den själva i en mapp som mottagaren anger. Det går inte att göra i minnet. **Användaren har godkänt** en privat tillfällig mapp (0700) som undantag från regeln att inget annat än inställningarna skrivs. Filen läses på en bakgrundstråd och mappen raderas direkt. Efter en krasch städas den vid nästa start.
+- Tre metoder i winits fönsterdelegat kapslas in. winits egna anropas först, så vanliga filer fungerar som förut.
+- **Beroenden:** `windows`, `windows-core` och `block2` är nu direkta, men fanns redan i trädet via wgpu. Inga nya crates.
+
+**Kan inte lösas här:** program som bara lämnar en webbadress, till exempel en del webbmejl. Glimt gör inga nätverksanrop.
+
+**Testat:** på Windows i CI med ett konstgjort mejlprogram (COM-objekt), på macOS med `GLIMT_SMOKE_DROP`. AppKit lämnar bara ut utlovade filer under en riktig dragning med musen, så det steget spelas av ett eget objekt. Riktiga mejlprogram måste provas för hand.

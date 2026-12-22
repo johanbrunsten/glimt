@@ -55,7 +55,7 @@ impl Tabs {
     }
 
     pub fn position(&self, path: &Path) -> Option<usize> {
-        self.list.iter().position(|d| d.path == path)
+        self.list.iter().position(|d| d.saved_at() == Some(path))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Document> {
@@ -275,7 +275,12 @@ impl Tabs {
                 action = None;
             }
         }
-        response.on_hover_text(doc.path.to_string_lossy());
+        response.on_hover_ui(|ui| {
+            ui.label(match doc.saved_at() {
+                Some(path) => path.to_string_lossy(),
+                None => strings::attachment_hint(&doc.name).into(),
+            });
+        });
         action
     }
 }

@@ -10,6 +10,7 @@ mod clipboard;
 mod commands;
 mod dialog;
 mod document;
+mod drops;
 mod external;
 mod fonts;
 mod gpu;
@@ -28,6 +29,8 @@ mod texts;
 mod theme;
 mod tiles;
 mod view;
+#[cfg(windows)]
+mod windows_drop;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -71,6 +74,8 @@ GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
 GLIMT_SMOKE_MENU=window visar menyraden i fönstret även på macOS, och
 GLIMT_SMOKE_MENU=key:b trycker Cmd+B genom systemets menyrad (macOS), och
 GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, med menyraden där.
+GLIMT_SMOKE_DROP=FIL släpper filen på fönstret så som ett mejlprogram gör
+(macOS).
 GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -244,7 +249,8 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         .with_title(strings::APP_NAME)
         .with_inner_size([1100.0, 800.0])
         .with_min_inner_size([640.0, 360.0])
-        .with_drag_and_drop(true);
+        // Windows: our own takes attachments too (windows_drop.rs).
+        .with_drag_and_drop(cfg!(not(windows)));
     let mut centered = true;
     if let Some(window) = store.state.window {
         viewport = viewport
@@ -276,17 +282,40 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         measure_tabs: args.measure_tabs,
         smoke_panel: std::env::var("GLIMT_SMOKE_PANEL").ok(),
         smoke_menu: std::env::var("GLIMT_SMOKE_MENU").ok(),
+        smoke_drop: std::env::var_os("GLIMT_SMOKE_DROP").map(PathBuf::from),
         smoke_look: std::env::var("GLIMT_SMOKE_LOOK").ok(),
         files: args.files,
     };
     let mut winit_app = eframe::create_native(
         strings::APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::GlimtApp::new(cc, launch, store)))),
+        Box::new(move |cc| {
+            match take_drops(cc) {
+                Ok(()) => phase("drops_ready"),
+                // Not fatal: files can be opened in other ways.
+                Err(e) => eprintln!("glimt: no drag and drop: {e}"),
+            }
+            Ok(Box::new(app::GlimtApp::new(cc, launch, store)))
+        }),
         &event_loop,
     );
-    event_loop.run_app(&mut winit_app)?;
-    Ok(())
+    let result = event_loop.run_app(&mut winit_app);
+    #[cfg(target_os = "macos")]
+    macos_open::clean_drops(true);
+    Ok(result?)
+}
+
+/// Lets attachments be dropped on the window, not only files with a path.
+fn take_drops(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = cc.window_handle().map_err(|e| e.to_string())?;
+    match handle.as_raw() {
+        #[cfg(windows)]
+        RawWindowHandle::Win32(window) => windows_drop::install(window.hwnd.get()),
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(window) => macos_open::install_drops(window.ns_view),
+        _ => Err("unknown kind of window".into()),
+    }
 }
 
 #[cfg(test)]

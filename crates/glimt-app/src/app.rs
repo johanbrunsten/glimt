@@ -5,6 +5,7 @@ use crate::clipboard::Clipboard;
 use crate::commands::{self, Command, Item, Status};
 use crate::dialog::FileDialog;
 use crate::document::Document;
+use crate::drops::Incoming;
 use crate::external::{self, Address};
 use crate::icons::{self, Icon};
 use crate::look::{Look, PageMode};
@@ -21,7 +22,7 @@ use eframe::egui::{
 };
 use glimt_core::EngineError;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
@@ -68,6 +69,9 @@ pub struct LaunchOptions {
     /// Show the menu bar in the window, or press a key through the system's
     /// (smoke tests).
     pub smoke_menu: Option<String>,
+    /// Drop this file as a mail program would (smoke tests, macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub smoke_drop: Option<PathBuf>,
     /// Use this theme or page mode (smoke tests).
     pub smoke_look: Option<String>,
     pub files: Vec<PathBuf>,
@@ -90,7 +94,7 @@ impl OpenError {
 
 /// A file waiting to be opened.
 struct Waiting {
-    path: PathBuf,
+    file: Incoming,
     /// Its number among the tabs of the last session, if it comes from there.
     slot: Option<usize>,
     /// Whether to switch to it.
@@ -144,8 +148,8 @@ pub struct GlimtApp {
     /// The page number being typed.
     page_input: Option<String>,
     focus_page_input: bool,
-    /// Every path received, for smoke tests.
-    received: Vec<PathBuf>,
+    /// Every file received, for smoke tests.
+    received: Vec<String>,
     /// Whether the menu bar is in the window and not the system's.
     menu_in_window: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
@@ -175,6 +179,7 @@ impl GlimtApp {
             .options_mut(|options| options.zoom_with_keyboard = false);
         #[cfg(target_os = "macos")]
         crate::macos_open::set_repaint_context(cc.egui_ctx.clone());
+        crate::drops::set_context(cc.egui_ctx.clone());
 
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
@@ -222,6 +227,7 @@ impl GlimtApp {
             (Some(runs), Some(file)) => app.series = Some(OpenSeries::new(file.clone(), runs)),
             _ => {
                 app.restore(files.is_empty());
+                let files = files.into_iter().map(Incoming::File).collect();
                 app.receive(files, &cc.egui_ctx);
             }
         }
@@ -243,7 +249,7 @@ impl GlimtApp {
 
     fn reopen(&mut self, tabs: &[String], active: usize, show: bool) {
         let waiting = |(slot, path): (usize, &String)| Waiting {
-            path: path.into(),
+            file: Incoming::File(path.into()),
             slot: Some(slot),
             show: show && slot == active,
         };
@@ -262,19 +268,30 @@ impl GlimtApp {
     }
 
     /// Opens `files` in tabs, in order and before any from the last session.
-    fn receive(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
+    fn receive(&mut self, files: Vec<Incoming>, ctx: &egui::Context) {
         let first = self.queue.iter().take_while(|w| w.slot.is_none()).count();
-        for (at, file) in (first..).zip(&files) {
-            // Only makes it absolute, without touching the file.
-            let path = std::path::absolute(file).unwrap_or_else(|_| file.clone());
+        for (at, file) in (first..).zip(files) {
+            let file = match file {
+                Incoming::File(path) => {
+                    self.received
+                        .push(format!("received_file={}", path.display()));
+                    // Only makes it absolute, without touching the file.
+                    Incoming::File(std::path::absolute(&path).unwrap_or(path))
+                }
+                Incoming::Attachment { name, contents } => {
+                    let size = contents.as_ref().map_or(0, Vec::len);
+                    self.received
+                        .push(format!("received_attachment={name} bytes={size}"));
+                    Incoming::Attachment { name, contents }
+                }
+            };
             let waiting = Waiting {
-                path,
+                file,
                 slot: None,
                 show: true,
             };
             self.queue.insert(at, waiting);
         }
-        self.received.extend(files);
         self.open_next(ctx);
     }
 
@@ -284,11 +301,15 @@ impl GlimtApp {
             let Some(next) = self.queue.pop_front() else {
                 break;
             };
-            match self.tabs.position(&next.path) {
+            let open = match &next.file {
+                Incoming::File(path) => self.tabs.position(path),
+                Incoming::Attachment { .. } => None,
+            };
+            match open {
                 Some(number) if next.show => self.tab_action(TabAction::Select(number), ctx),
                 Some(_) => {}
                 None => {
-                    self.open(next.path, ctx);
+                    self.open(next.file, ctx);
                     self.opening_shown = next.show;
                     if let Some(doc) = &mut self.opening {
                         doc.slot = next.slot;
@@ -369,35 +390,59 @@ impl GlimtApp {
         }
     }
 
-    fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+    fn open(&mut self, file: Incoming, ctx: &egui::Context) {
         self.error = None;
-        match Document::open(path.clone(), ctx) {
-            Ok(mut doc) => {
-                let known = path.to_str().and_then(|p| self.store.find(p));
-                doc.resume = known.map(|k| (k.version, k.place));
+        let (name, opened) = match file {
+            Incoming::File(path) => {
+                let opened = Document::open(path.clone(), ctx).map(|mut doc| {
+                    let known = path.to_str().and_then(|p| self.store.find(p));
+                    doc.resume = known.map(|k| (k.version, k.place));
+                    doc
+                });
+                (path.to_string_lossy().into_owned(), opened)
+            }
+            Incoming::Attachment { name, contents } => match contents {
+                Ok(contents) => {
+                    let opened = Document::open_attachment(&name, contents, ctx);
+                    (name, opened)
+                }
+                Err(e) => {
+                    eprintln!("glimt: attachment not received: {e}");
+                    self.error = Some(OpenError::new(&name, strings::ATTACHMENT_FAILED));
+                    return;
+                }
+            },
+        };
+        match opened {
+            Ok(doc) => {
                 self.opening = Some(doc);
                 self.opening_shown = true;
             }
             Err(e) => {
                 eprintln!("glimt: could not start document thread: {e}");
                 let message = strings::open_error(&EngineError::Panicked(String::new()));
-                self.error = Some(OpenError::new(&path.to_string_lossy(), message));
+                self.error = Some(OpenError::new(&name, message));
             }
         }
     }
 
     fn collect_files(&mut self, ctx: &egui::Context) {
-        let mut files = Vec::new();
+        let mut files = crate::drops::take();
         #[cfg(target_os = "macos")]
-        files.extend(crate::macos_open::take_pending());
-        files.extend(self.dialog.take_result());
+        files.extend(
+            crate::macos_open::take_pending()
+                .into_iter()
+                .map(Incoming::File),
+        );
+        files.extend(self.dialog.take_result().map(Incoming::File));
         ctx.input(|i| {
             files.extend(
                 i.raw
                     .dropped_files
                     .iter()
                     .map(|f| f.path().to_path_buf())
-                    .filter(|p| !p.as_os_str().is_empty()),
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Incoming::File),
             );
         });
         self.receive(files, ctx);
@@ -455,7 +500,7 @@ impl GlimtApp {
                     if series.record(shown) {
                         let path = series.path.clone();
                         self.tabs.clear();
-                        self.open(path, ctx);
+                        self.open(Incoming::File(path), ctx);
                     } else {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -467,7 +512,7 @@ impl GlimtApp {
                 ctx.request_repaint();
             } else if self.frames == MEASURE_WARMUP_FRAMES {
                 let path = series.path.clone();
-                self.open(path, ctx);
+                self.open(Incoming::File(path), ctx);
             }
         }
 
@@ -476,7 +521,7 @@ impl GlimtApp {
             if elapsed >= limit {
                 self.opts.smoke_duration = None;
                 for f in &self.received {
-                    println!("received_file={}", f.display());
+                    println!("{f}");
                 }
                 match self.opts.smoke_screenshot.take() {
                     Some(path) => measure::screenshot_and_close(ctx, path),
@@ -491,6 +536,17 @@ impl GlimtApp {
     /// Presses what a smoke test asks for, once the window has settled.
     fn smoke_input(&mut self, ctx: &egui::Context) {
         const SETTLED: u64 = 40;
+        #[cfg(target_os = "macos")]
+        if self.frames == SETTLED {
+            if let Some(file) = &self.opts.smoke_drop {
+                if let Err(e) = crate::macos_open::rehearse_drop(file) {
+                    eprintln!("glimt: rehearsed drop: {e}");
+                }
+            }
+        }
+        if self.opts.smoke_drop.is_some() && self.frames < SETTLED {
+            ctx.request_repaint();
+        }
         let Some(what) = self.opts.smoke_menu.as_deref() else {
             return;
         };
@@ -580,7 +636,7 @@ impl GlimtApp {
             Command::Open => self.dialog.open(frame, ctx),
             Command::Recent(number) => {
                 if let Some(path) = self.store.state.recent.get(number) {
-                    self.receive(vec![path.into()], ctx);
+                    self.receive(vec![Incoming::File(path.into())], ctx);
                 }
             }
             Command::CloseTab if self.tabs.len() == 0 => {
@@ -1134,7 +1190,7 @@ impl GlimtApp {
 
     /// Shows that a file held over the window can be dropped.
     fn mark_drop(&self, ui: &egui::Ui, area: egui::Rect) {
-        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+        if crate::drops::hovering() || ui.input(|i| !i.raw.hovered_files.is_empty()) {
             let stroke = Stroke::new(2.0, theme::accent(ui.visuals()));
             ui.painter()
                 .rect_stroke(area.shrink(4.0), 8.0, stroke, StrokeKind::Inside);
@@ -1144,8 +1200,8 @@ impl GlimtApp {
     /// Notes what is to be remembered, and saves it when it is time.
     fn remember(&mut self, ctx: &egui::Context) {
         if let Some(doc) = self.tabs.current() {
-            if let (Some(path), Some(stamp), Some(view)) = (doc.path.to_str(), doc.stamp, &doc.view)
-            {
+            let path = doc.saved_at().and_then(Path::to_str);
+            if let (Some(path), Some(stamp), Some(view)) = (path, doc.stamp, &doc.view) {
                 self.store.remember(path, stamp, view.reading_place());
             }
         }
@@ -1158,11 +1214,14 @@ impl GlimtApp {
         } else if !self.is_restoring() {
             // Until all tabs are back, the old list is the one to keep.
             let state = &mut self.store.state;
-            let open = || self.tabs.iter().filter_map(|d| d.path.to_str());
-            if !state.tabs.iter().map(String::as_str).eq(open()) {
-                state.tabs = open().map(str::to_owned).collect();
+            // Attachments cannot be opened again.
+            let saved = |d: &Document| d.saved_at().and_then(Path::to_str).map(str::to_owned);
+            let open: Vec<String> = self.tabs.iter().filter_map(saved).collect();
+            let before = self.tabs.iter().take(self.tabs.active());
+            state.active = before.filter_map(saved).count();
+            if state.tabs != open {
+                state.tabs = open;
             }
-            state.active = self.tabs.active();
             if state.restoring {
                 let restored = *self.restored.get_or_insert_with(Instant::now);
                 match RESTORE_TRIAL.checked_sub(restored.elapsed()) {
@@ -1797,6 +1856,7 @@ mod tests {
                 smoke_panel: None,
                 smoke_look: None,
                 smoke_menu: None,
+                smoke_drop: None,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -2809,5 +2869,58 @@ mod tests {
         // In a dialog only what a text field can use.
         let status = h.app.status(true, true);
         assert!(!status.is_enabled(Command::Open) && status.is_enabled(Command::SelectAll));
+    }
+
+    fn attachment(name: &str, contents: Result<Vec<u8>, String>) -> Vec<Incoming> {
+        vec![Incoming::Attachment {
+            name: name.into(),
+            contents,
+        }]
+    }
+
+    #[test]
+    fn attachments_open_from_memory_and_are_not_remembered() {
+        let file = Pages::new("attachment", 3);
+        let contents = std::fs::read(&file.0).unwrap();
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        let ctx = h.ctx.clone();
+        // Two with the same name are two documents.
+        for tabs in 2..4 {
+            let files = attachment("Årsrapport.pdf", Ok(contents.clone()));
+            h.app.receive(files, &ctx);
+            until_tabs(&mut h, tabs);
+        }
+        h.until_sharp();
+        assert_eq!(h.doc().name, "Årsrapport.pdf");
+        assert_eq!(h.doc().page_count(), 3);
+        assert!(h.doc().saved_at().is_none());
+
+        h.app.remember(&ctx);
+        let state = &h.app.store.state;
+        assert_eq!(state.tabs, [plain().to_str().unwrap()]);
+        assert!(state.active <= state.tabs.len());
+        assert!(h.app.store.find("Årsrapport.pdf").is_none());
+    }
+
+    #[test]
+    fn attachments_that_cannot_be_opened_say_why() {
+        for (contents, message) in [
+            (Err("gone".into()), strings::ATTACHMENT_FAILED),
+            (Ok(Vec::new()), strings::open_error(&EngineError::Empty)),
+            (
+                Ok(b"GIF89a, not a document".to_vec()),
+                strings::open_error(&EngineError::NotPdf),
+            ),
+        ] {
+            let mut h = Harness::new(Vec::new());
+            h.step(|_| {});
+            let ctx = h.ctx.clone();
+            h.app.receive(attachment("bild.gif", contents), &ctx);
+            h.until("an error", |a| a.error.is_some());
+            let error = h.app.error.as_ref().unwrap();
+            assert_eq!(error.message, message);
+            assert_eq!(error.title, strings::open_failed_title("bild.gif"));
+        }
     }
 }
