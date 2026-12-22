@@ -1860,7 +1860,10 @@ mod tests {
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-            let app = GlimtApp::new(&cc, opts, store);
+            let mut app = GlimtApp::new(&cc, opts, store);
+            // The same places to click on both systems. The menu bar has a
+            // test of its own.
+            app.menu_in_window = false;
             Self {
                 ctx,
                 frame: eframe::Frame::_new_kittest(),
