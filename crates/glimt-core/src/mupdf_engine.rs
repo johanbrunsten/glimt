@@ -30,6 +30,8 @@ pub struct MuPdfDocument {
 /// (still compressed) images.
 pub struct MuPdfPage {
     list: DisplayList,
+    /// Empty for all but scanned pages and the like.
+    slow_pictures: raw::SlowPictures,
     size: PageSize,
     /// Top left corner in page space; normally (0, 0).
     origin: (f32, f32),
@@ -43,6 +45,7 @@ impl PdfEngine for MuPdfEngine {
         source: Source<'_>,
         password: Option<&str>,
     ) -> Result<MuPdfDocument, EngineError> {
+        raw::share_slow_pictures();
         let mut doc = match source {
             Source::Path(path) => {
                 check_readable(path)?;
@@ -176,11 +179,33 @@ impl PdfDocument for MuPdfDocument {
                 .map_err(render_error)
         })?;
         raw::limit_store();
+        // Only a matter of speed.
+        let slow_pictures = raw::slow_pictures(&list).unwrap_or_default();
         Ok(MuPdfPage {
             list,
+            slow_pictures,
             size,
             origin: (bounds.x0, bounds.y0),
         })
+    }
+}
+
+impl MuPdfPage {
+    fn draw(
+        &self,
+        scale: f32,
+        area: PixelRect,
+        unpack: bool,
+        cancel: &CancelToken,
+    ) -> Result<RgbaImage, EngineError> {
+        let (x, y) = self.origin;
+        let ctm = Matrix::new(scale, 0.0, 0.0, scale, -x * scale, -y * scale);
+        let image = raw::with_cookie(cancel, |cookie| {
+            let slow = &self.slow_pictures;
+            raw::rasterize(&self.list, slow, unpack, &ctm, area, cookie)
+        });
+        raw::limit_store();
+        image
     }
 }
 
@@ -201,13 +226,29 @@ impl PreparedPage for MuPdfPage {
                 "invalid scale {scale} or area {area:?}"
             )));
         }
-        let (x, y) = self.origin;
-        let ctm = Matrix::new(scale, 0.0, 0.0, scale, -x * scale, -y * scale);
-        let image = raw::with_cookie(cancel, |cookie| {
-            raw::rasterize(&self.list, &ctm, area, cookie)
-        });
-        raw::limit_store();
-        image
+        self.draw(scale, area, false, cancel)
+    }
+
+    fn shares_picture(&self, scale: f32, first_view: bool) -> bool {
+        self.slow_pictures.any_shared(scale, first_view)
+    }
+
+    fn unpack(&self, scale: f32, cancel: &CancelToken) -> Result<(), EngineError> {
+        let whole = self.size.pixels(scale);
+        for (x, y) in self.slow_pictures.middles(scale) {
+            // Drawing one pixel of a picture unpacks it. `as` saturates.
+            let at = |v: f32, origin: f32, length: u32| {
+                (((v - origin) * scale) as u32).min(length.saturating_sub(1))
+            };
+            let pixel = PixelRect {
+                x: at(x, self.origin.0, whole.width),
+                y: at(y, self.origin.1, whole.height),
+                width: 1,
+                height: 1,
+            };
+            self.draw(scale, pixel, true, cancel)?;
+        }
+        Ok(())
     }
 
     fn text(&self) -> Result<PageText, EngineError> {

@@ -1,6 +1,7 @@
 //! The eframe application: receives files from every source, opens them in
 //! the background and shows the document with its toolbar.
 
+use crate::clipboard::Clipboard;
 use crate::dialog::FileDialog;
 use crate::document::Document;
 use crate::external::{self, Address};
@@ -88,6 +89,8 @@ pub struct LaunchOptions {
     pub smoke_screenshot: Option<PathBuf>,
     /// Search for this in the first document (smoke tests).
     pub smoke_search: Option<String>,
+    /// Paste, write that to stdout, then copy this (smoke tests).
+    pub smoke_clipboard: Option<String>,
     /// Open the file this many times, report timings and close.
     pub measure_open: Option<u32>,
     /// Scroll, zoom and jump in the file, report and close.
@@ -137,6 +140,7 @@ pub struct GlimtApp {
     opts: LaunchOptions,
     frames: u64,
     dialog: FileDialog,
+    clipboard: Clipboard,
     tabs: Tabs,
     /// The document being opened. The current one stays visible until it is
     /// ready.
@@ -210,6 +214,7 @@ impl GlimtApp {
         let mut app = Self {
             frames: 0,
             dialog: FileDialog::default(),
+            clipboard: Clipboard::open(),
             tabs: Tabs::default(),
             opening: None,
             queue: VecDeque::new(),
@@ -1137,6 +1142,31 @@ impl GlimtApp {
     }
 }
 
+impl GlimtApp {
+    /// The way of Ctrl/Cmd+V and Ctrl/Cmd+C through eframe and the system,
+    /// but for the keys themselves.
+    fn smoke_clipboard(&mut self, ctx: &egui::Context) {
+        if self.opts.smoke_clipboard.is_none() {
+            return;
+        }
+        let pasted = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        if let Some(pasted) = pasted {
+            println!("pasted={pasted}");
+            if let Some(text) = self.opts.smoke_clipboard.take() {
+                ctx.copy_text(text);
+            }
+        } else if self.frames == 5 {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
+        ctx.request_repaint();
+    }
+}
+
 impl eframe::App for GlimtApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1180,6 +1210,15 @@ impl eframe::App for GlimtApp {
         self.help_modal(&ctx);
         self.error_modal(&ctx);
         self.remember(&ctx);
+        self.smoke_clipboard(&ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.clipboard.paste(&mut input.events);
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        self.clipboard.copy(&mut output.platform_output.commands);
     }
 
     fn on_exit(&mut self) {
@@ -1319,6 +1358,7 @@ mod tests {
                 smoke_duration: None,
                 smoke_screenshot: None,
                 smoke_search: None,
+                smoke_clipboard: None,
                 measure_open: None,
                 measure_scroll: false,
                 measure_tabs: false,

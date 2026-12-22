@@ -1,5 +1,5 @@
 //! Does everything the viewer does with a file, for `scripts/torture.py`:
-//! opens it, lists outline and links, renders pages at two sizes, extracts
+//! opens it, lists outline and links, renders pages at three sizes, extracts
 //! text and searches. Damaged files may fail, but must not end the process.
 //!
 //!     torture FILE [MAX_PAGES]
@@ -38,6 +38,8 @@ fn run() -> i32 {
             return 2;
         }
     };
+    // From here on, large pictures are unpacked whole.
+    worker.first_view_done();
     let mut waiting: HashSet<RenderJob> = HashSet::new();
     let (mut pages, mut shown, mut failed) = (0, 0, 0);
     let (mut indexed, mut outlined, mut panicked) = (false, false, false);
@@ -100,17 +102,21 @@ fn run() -> i32 {
     }
 }
 
-/// The whole page small, and the upper left part of it large.
-fn jobs(page: usize, size: PageSize) -> [RenderJob; 2] {
+/// The whole page small, and the upper left part of it in two larger sizes.
+fn jobs(page: usize, size: PageSize) -> [RenderJob; 3] {
     let small = 256.0 / size.width.max(size.height);
-    let large = size.pixels(2.0);
-    let corner = PixelRect {
-        width: large.width.min(1024),
-        height: large.height.min(1024),
-        ..large
+    let corner = |scale| {
+        let large = size.pixels(scale);
+        let corner = PixelRect {
+            width: large.width.min(1024),
+            height: large.height.min(1024),
+            ..large
+        };
+        RenderJob::new(page, scale, corner)
     };
     [
         RenderJob::new(page, small, size.pixels(small)),
-        RenderJob::new(page, 2.0, corner),
+        corner(1.0),
+        corner(2.0),
     ]
 }

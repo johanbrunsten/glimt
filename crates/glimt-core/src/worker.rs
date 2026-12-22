@@ -103,6 +103,13 @@ impl RenderJob {
     pub fn scale(&self) -> f32 {
         f32::from_bits(self.scale)
     }
+
+    /// Whether other jobs may use the picture that this one unpacks. Not
+    /// those that render the whole page in one piece, such as previews.
+    fn shares_picture(&self, page: &dyn PreparedPage, first_view: bool) -> bool {
+        self.area != page.size().pixels(self.scale())
+            && page.shares_picture(self.scale(), first_view)
+    }
 }
 
 /// Progress reported to the UI.
@@ -212,6 +219,8 @@ struct Running {
     id: u64,
     job: RenderJob,
     cancel: CancelToken,
+    /// Unpacks a picture that other jobs wait for.
+    unpacks: bool,
 }
 
 #[derive(Default)]
@@ -219,6 +228,8 @@ struct State {
     closed: bool,
     /// Not on screen.
     background: bool,
+    /// The reader has seen something sharp.
+    seen: bool,
     /// Pages whose pictures have been reported, or are about to be.
     pictured: HashSet<usize>,
     /// Counted in [`RENDERING`].
@@ -227,6 +238,9 @@ struct State {
     /// Jobs not started, most urgent first.
     wanted: Vec<RenderJob>,
     running: Vec<Running>,
+    /// The page and scale whose shared picture was unpacked last. Older ones
+    /// may no longer be in the engine's cache.
+    unpacked: Option<(usize, u32)>,
     next_id: u64,
     /// Finished, but the UI has not seen the result yet.
     undelivered: HashSet<RenderJob>,
@@ -256,6 +270,30 @@ impl Drop for State {
 }
 
 impl State {
+    /// Takes the most urgent job that can start now, with its page and
+    /// whether it unpacks a picture that others wait for.
+    ///
+    /// Only one picture is unpacked at a time (D-026): the other threads
+    /// then have time for previews, and memory use stays low.
+    fn next_job(&mut self) -> Option<(RenderJob, Arc<dyn PreparedPage>, bool)> {
+        // Unpacking cannot be interrupted. What nobody waits for any more
+        // must not hold up the pages now on screen.
+        let mut unpacking = self.running.iter().filter(|r| r.unpacks);
+        let busy = unpacking.any(|r| !r.cancel.is_cancelled());
+        let (i, page, unpacks) = self.wanted.iter().enumerate().find_map(|(i, job)| {
+            let Some(Prepared::Ready(page)) = self.pages.get(&job.page) else {
+                return None;
+            };
+            let key = (job.page, job.scale);
+            let unpacks = self.unpacked != Some(key) && job.shares_picture(&**page, !self.seen);
+            // One that was cancelled may still be about to finish this one.
+            let under_way = |r: &Running| r.unpacks && (r.job.page, r.job.scale) == key;
+            let wait = unpacks && (busy || self.running.iter().any(under_way));
+            (!wait).then(|| (i, page.clone(), unpacks))
+        })?;
+        Some((self.wanted.remove(i), page, unpacks))
+    }
+
     /// The job that would report the pictures of `page` did not finish.
     fn pictured_again(&mut self, page: usize, first: bool) {
         if first {
@@ -558,6 +596,11 @@ impl DocumentWorker {
         state.count();
         drop(state);
         self.shared.document_work.notify_all();
+    }
+
+    /// To be called when everything on screen is sharp for the first time.
+    pub fn first_view_done(&self) {
+        self.shared.lock().seen = true;
     }
 
     /// Replaces the pages whose text is wanted, most urgent first. The text
@@ -945,20 +988,10 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         if state.closed {
             return;
         }
-        let next =
-            state
-                .wanted
-                .iter()
-                .enumerate()
-                .find_map(|(i, job)| match state.pages.get(&job.page) {
-                    Some(Prepared::Ready(page)) => Some((i, page.clone())),
-                    _ => None,
-                });
-        let Some((i, page)) = next else {
+        let Some((job, page, unpacks)) = state.next_job() else {
             state = wait(&shared.render_work, state);
             continue;
         };
-        let job = state.wanted.remove(i);
         let cancel = CancelToken::default();
         let id = state.next_id;
         state.next_id += 1;
@@ -967,11 +1000,17 @@ fn render_thread(shared: &Shared, out: &Emitter) {
             id,
             job,
             cancel: cancel.clone(),
+            unpacks,
         });
         drop(state);
 
         let t = Instant::now();
-        let result = guarded(|| page.render(job.scale(), job.area, &cancel));
+        let result = guarded(|| {
+            if unpacks {
+                page.unpack(job.scale(), &cancel)?;
+            }
+            page.render(job.scale(), job.area, &cancel)
+        });
         let took = t.elapsed();
         let pictures = first.then(|| guarded(|| page.pictures()).unwrap_or_default());
         // Before the lock: freeing a large page takes time.
@@ -980,6 +1019,13 @@ fn render_thread(shared: &Shared, out: &Emitter) {
         state = shared.lock();
         state.running.retain(|r| r.id != id);
         state.count();
+        if unpacks {
+            if result.is_ok() {
+                state.unpacked = Some((job.page, job.scale));
+            }
+            // Those that waited for the picture, or for their turn.
+            shared.render_work.notify_all();
+        }
         if state.running.is_empty() && state.wanted.is_empty() {
             // Time for indexing.
             shared.document_work.notify_all();

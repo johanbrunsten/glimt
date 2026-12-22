@@ -368,3 +368,73 @@ Kallstarten räknas från `main` och med programmet i systemets filcache. Start 
 ## D-024 Zip-fil för Windows (2026-12-21)
 
 Releasen innehåller `glimt-windows-x64.zip` med `glimt.exe` i stället för exe-filen, på användarens begäran. SmartScreen varnar ändå, eftersom Utforskaren för över märkningen av nedladdade filer till det som packas upp. Bara kodsignering tar bort varningen.
+
+## D-025 Mindre programfil (2026-12-22)
+
+**Mätt**
+
+| | Före (0.1.1) | Efter |
+|---|---|---|
+| macOS, programfil | 13 757 968 byte | 12 370 240 byte (−10 %) |
+| macOS, zip | 7,2 MB | 6,5 MB |
+| Windows, programfil | 18 969 088 byte | 17 999 360 byte (−5 %) |
+| Windows, zip | 9,4 MB | 9,0 MB |
+
+Hastigheten på macOS (M1 Pro, `text-1000`, två körningar av varje) är oförändrad: 119–120 fps, hopp till skarp sida 33 ms, första sidan 42–44 ms, sökning 3,7 ms. På Windows är hastigheten inte mätt.
+
+**Val**
+- **Beroenden optimeras för storlek** (`opt-level = "s"`), utom de som arbetar när sidor ritas, scrollas eller genomsöks. Undantagen står i `Cargo.toml`. Med alla beroenden på `s` blir filen cirka 0,9 MB mindre till, men de tyngsta bildrutorna tog 5,4–6,0 ms i stället för 4,0–4,6 ms.
+- **Urklipp utan bildstöd:** eframes `clipboard` drar in avkodare för TIFF, JPEG och PNG. Glimt använder i stället `arboard` direkt, bara för text. Det är samma crate som tidigare, så inget nytt beroende tillkommer. `clipboard.rs` byter ut det egui klistrar in mot systemets text, via `raw_input_hook` och `output_hook`.
+- **Delmängd av Inter** (`scripts/subset-fonts.sh`): latin, grekiska, kyrilliska och alla symboler är kvar. Borttaget är främst Inters privata teckenområde, fonetiska tecken och alternativa teckenformer. Ett test kontrollerar att alla tecken i gränssnittet finns, även Mac-tangenterna ⌘ ⌥ ⌃.
+
+**Förkastat:** att ta bort MuPDF:s asiatiska teckentabeller (0,9 MB) eller CMYK-profilen (0,2 MB). Båda behövs för att vissa PDF-filer ska visas rätt.
+
+`scripts/smoke-clipboard.sh` kopierar och klistrar in mot systemet i båda riktningarna och körs i CI på båda plattformarna.
+
+## D-026 Skannade sidor packas upp en gång (2026-12-22)
+
+**Problem:** MuPDF packar upp en bild på nytt för varje ruta som ritas. En JPEG måste läsas från början oavsett vilken del som behövs, så en skannad A4-sida packades upp nio gånger.
+
+**Val**
+- Stora JPEG-bilder (1–40 MB uppackade) packas upp hela och ligger kvar i MuPDF:s cache för sidans övriga rutor. Det styrs med `fz_tune_image_decode`. Bilderna hittas när sidan tolkas.
+- En bild packas upp i taget. Övriga trådar tar förhandsbilder och andra sidor under tiden (`State::next_job`). En uppackning kan inte avbrytas, så en som ingen längre väntar på blockerar inte nästa.
+- Cachens tak (64 MB, D-012) räknar även de packade bilderna för sidor i minnet, och de går inte att kasta. Med 4 MB per sida kastades därför den uppackade bilden direkt. Taket höjs nu efter behov, till högst 128 MB.
+
+**Mätt** (M1 Pro, `--measure-scroll`, två konstgjorda JPEG-skanningar i 300 dpi med 20 sidor; två körningar av varje):
+
+| | Före | Efter |
+|---|---|---|
+| Hopp till skarp sida, 4 MB per sida | 233 ms | 150 ms |
+| Hopp till skarp sida, 1,7 MB per sida | 192 ms | 125 ms |
+| Tom sida vid snabb scroll | 7–15 % | 0–1 % |
+| Processortid för hela mätningen | 42–47 s | 14–17 s |
+| Minne, topp | 350–378 MB | 433–460 MB |
+
+Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler är oförändrade.
+
+**Förkastat**
+- Samma sak för förlustfria bilder (Flate): hoppen blev långsammare, 66 → 91 ms.
+- Två uppackningar samtidigt: jämnare när två sidor syns, men 506–518 MB minne.
+
+**Inte gjort:** JPEG 2000 och JBIG2 ritas som förut. Riktiga JPEG-skanningar är inte mätta.
+
+## D-027 Fax-komprimerade ritningar (2026-12-22)
+
+**Underlag:** 58 skannade ritningar från användaren, alla CCITT grupp 4 på en sida, oftast cirka 11 000 × 7 500 bildpunkter. Filerna finns bara lokalt.
+
+**Val**
+- Samma metod som för JPEG (D-026), med ett undantag: tills den första vyn är skarp ritas rutorna var för sig som förut (`DocumentWorker::first_view_done`). Överst på sidan behöver bara en liten del av bilden läsas, och utan undantaget öppnades mindre ritningar cirka 25 ms långsammare.
+- Uppackningen är ett eget steg, `PreparedPage::unpack`, som ritar en enda bildpunkt av bilden.
+- Bilder över 40 MB uppackade ritas som förut. Det gäller de största ritningarna i hög zoom.
+
+**Mätt** (M1 Pro, 24 av ritningarna i en fil, `--measure-scroll`, två körningar av varje):
+
+| | Före | Efter |
+|---|---|---|
+| Hopp till skarp sida, median | 79–83 ms | 32–33 ms |
+| Hopp till skarp sida, längsta | 158 ms | 142–217 ms |
+| Tom sida vid snabb scroll | 46–47 % | 4–5 % |
+| Processortid för hela mätningen | 32 s | 16 s |
+| Minne, topp | 359–360 MB | 368–379 MB |
+
+Öppning av fyra av originalfilerna är oförändrad inom mätfelet (58–159 ms).

@@ -8,12 +8,14 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - `vendor/mupdf-sys` är den publicerade craten plus `vendor/mupdf-sys.patch` (D-021). Ändra aldrig bara det ena; `scripts/check-vendor.sh` jämför och körs i CI. Efter ändring i C-koden: `cargo clean -p mupdf-sys`, annars byggs den inte om.
 - Allt `unsafe` mot MuPDF ligger i `glimt-core/src/mupdf_raw.rs`. Rita aldrig via cratens `Device`: den kan avsluta processen (D-011). `mupdf` är låst till exakt version av samma skäl.
 - Trådmodell (D-011): en dokumenttråd tolkar sidor, en pool rastrerar rutor. UI:t skickar varje bildruta en prioriterad önskelista (`DocumentWorker::want`).
+- Skannade sidor (D-026, D-027): stora JPEG- och fax-bilder packas upp hela, en i taget (`PreparedPage::shares_picture`, `State::next_job`). MuPDF:s cache räknar även packade bilder, se `store_percent`.
 - Avslutning (D-017): `main` får inte återvända medan dokumenttrådar lever; använd `finish_threads`. Det gäller även tester.
 - Sökning (D-015): matchningsreglerna finns i `glimt-core/src/index.rs`. Indexering väntar medan sidor renderas, om ingen söker. Teckenpositioner hämtas per sida vid behov och lagras aldrig för hela dokumentet.
 - Flikar (D-018): bara den aktiva fliken renderar. Övriga behåller en förhandsbild (`Document::suspend`) och textindexeras en i taget när ingen annan renderar (`DocumentWorker::set_background`). Externa adresser går bara via `glimt-app/src/external.rs`.
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
 - Utseende (D-020): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
+- Storlek (D-025): beroenden byggs med `opt-level = "s"` utom undantagen i `Cargo.toml`. Slå inte på eframes `clipboard`; urklipp går via `clipboard.rs`. Typsnitten är delmängder (`scripts/subset-fonts.sh`).
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs` (svenska).
 
 ## Principer
