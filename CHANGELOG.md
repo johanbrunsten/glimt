@@ -8,6 +8,10 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - Programfilen är mindre: cirka 10 % på macOS och 5 % på Windows.
 - Skannade dokument med JPEG-bilder eller fax-komprimering visas snabbare och drar mindre ström.
 
+### Rättat
+- Listorna i sidopanelen flyttade sig när man klickade på den sista raden.
+- Listorna fjädrar inte längre när man skrollar förbi slutet. De stannar där, som dokumentet.
+
 ## [0.1.1] - 2026-12-21
 
 ### Ändrat

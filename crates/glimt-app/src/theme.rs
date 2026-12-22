@@ -85,6 +85,9 @@ pub fn install(ctx: &Context) {
     for theme in [Theme::Light, Theme::Dark] {
         ctx.style_mut_of(theme, |style| {
             style.visuals = visuals(theme == Theme::Dark);
+            // Lists stop at their ends, as the document does. Otherwise they
+            // go past them and spring back, also when a row is clicked.
+            style.spacing.scroll.kinetic.rubber_band = false;
         });
     }
 }

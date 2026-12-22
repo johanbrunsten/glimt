@@ -1,6 +1,7 @@
 //! The search of one document: the query, the matches so far, the chosen
 //! one, and the panel that shows them.
 
+use crate::panel::{Shown, HITS};
 use crate::strings;
 use crate::texts::Texts;
 use eframe::egui::{
@@ -139,7 +140,13 @@ impl Search {
         }
     }
 
-    pub fn choose(&mut self, number: usize) {
+    /// Chooses a match that was clicked. The list stays where it is.
+    pub fn choose_clicked(&mut self, number: usize) {
+        self.choose(number);
+        self.scroll_list = false;
+    }
+
+    fn choose(&mut self, number: usize) {
         if let Some((page, hit)) = self.hit(number) {
             self.chosen = Some(number);
             self.reveal = Some((page, hit));
@@ -314,18 +321,17 @@ impl Search {
         let mut clicked = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
-        let shown_rows = ui.scope_id().with("hit rows");
         if std::mem::take(&mut self.scroll_list) {
-            let chosen = self
-                .chosen
-                .filter(|n| !crate::panel::fully_shown(ui, shown_rows, *n));
-            if let Some(chosen) = chosen {
-                let middle = (ui.available_height() - ROW) / 2.0;
-                area = area.vertical_scroll_offset((chosen as f32 * ROW - middle).max(0.0));
+            let shown = Shown::load(ui.ctx(), (HITS, 0)).unwrap_or(Shown {
+                offset: 0.0,
+                height: ui.available_height(),
+            });
+            let offset = self.chosen.and_then(|n| shown.reveal(n, ROW, self.total));
+            if let Some(offset) = offset {
+                area = area.vertical_scroll_offset(offset);
             }
         }
-        area.show_rows(ui, ROW, self.total, |ui, rows| {
-            ui.data_mut(|d| d.insert_temp(shown_rows, rows.clone()));
+        let output = area.show_rows(ui, ROW, self.total, |ui, rows| {
             for number in rows {
                 let Some((found, hit)) = self.locate(number) else {
                     continue;
@@ -337,6 +343,7 @@ impl Search {
                 }
             }
         });
+        Shown::store(ui.ctx(), (HITS, 0), &output);
         clicked
     }
 }
