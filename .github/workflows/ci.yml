@@ -204,6 +204,32 @@ jobs:
           grep -q "^first_page_ms=" drop.txt
           if ls "$TMPDIR" | grep glimt-drop-; then echo "::error::the attachment is still there"; exit 1; fi
 
+      # Kept with the run: how the menus look with the fonts of Windows can
+      # only be seen there.
+      - name: Pictures of the menus (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          B="${{ steps.bin.outputs.path }}"
+          mkdir -p pictures
+          for look in light dark; do
+            GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=$look GLIMT_SMOKE_MENU=more \
+              GLIMT_SMOKE_SCREENSHOT=pictures/more-$look.bmp \
+              perl -e 'alarm shift; exec @ARGV' 120 "$B" crates/glimt-core/tests/data/search.pdf
+            test -s pictures/more-$look.bmp
+          done
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_MENU=click:1034,32 \
+            GLIMT_SMOKE_SCREENSHOT=pictures/look.bmp \
+            perl -e 'alarm shift; exec @ARGV' 120 "$B" crates/glimt-core/tests/data/search.pdf
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_MENU=more \
+            GLIMT_SMOKE_SCREENSHOT=pictures/start.bmp \
+            perl -e 'alarm shift; exec @ARGV' 120 "$B"
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: pictures-windows
+          path: pictures/
+
       - name: Copy and paste
         run: scripts/smoke-clipboard.sh "${{ steps.bin.outputs.path }}"
 

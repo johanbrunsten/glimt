@@ -28,6 +28,9 @@ pub const MENU_GO: &str = "Gå";
 pub const MENU_HELP: &str = "Hjälp";
 pub const OPEN_RECENT: &str = "Öppna senaste";
 pub const NO_RECENT: &str = "Inga filer";
+pub const MENU_ZOOM: &str = "Zooma";
+/// The button "…".
+pub const MORE: &str = "Mer";
 pub const MENU_COPY: &str = "Kopiera";
 pub const MENU_SEARCH: &str = "Sök…";
 pub const MENU_GO_TO_PAGE: &str = "Gå till sida…";

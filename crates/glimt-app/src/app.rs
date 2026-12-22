@@ -28,8 +28,6 @@ use std::time::{Duration, Instant};
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 /// The row with the tabs, above the pages.
 const BAR: f32 = 48.0;
-/// The menu bar in the window, on Windows.
-const MENU_BAR: f32 = 28.0;
 /// Between the sheet with the document and the top of the window, when the
 /// side panel is beside it.
 const SHEET_TOP: f32 = 8.0;
@@ -66,8 +64,8 @@ pub struct LaunchOptions {
     pub measure_tabs: bool,
     /// Show this panel from the start (smoke tests).
     pub smoke_panel: Option<String>,
-    /// Show the menu bar in the window, or press a key through the system's
-    /// (smoke tests).
+    /// Look as on Windows and click there, or press a key through the
+    /// system's menu (smoke tests).
     pub smoke_menu: Option<String>,
     /// Drop this file as a mail program would (smoke tests, macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -154,8 +152,8 @@ pub struct GlimtApp {
     focus_page_input: bool,
     /// Every file received, for smoke tests.
     received: Vec<String>,
-    /// Whether the menu bar is in the window and not the system's.
-    menu_in_window: bool,
+    /// As on Windows 11: no menu bar, but a button for the menu.
+    fluent: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
     inject: Vec<egui::Event>,
 }
@@ -225,11 +223,11 @@ impl GlimtApp {
             page_input: None,
             focus_page_input: false,
             received: Vec::new(),
-            menu_in_window: cfg!(not(target_os = "macos"))
+            fluent: cfg!(not(target_os = "macos"))
                 || opts
                     .smoke_menu
                     .as_deref()
-                    .is_some_and(|m| m == "window" || m.starts_with("click:")),
+                    .is_some_and(|m| m == "more" || m.starts_with("click:")),
             inject: Vec::new(),
             opts,
         };
@@ -572,9 +570,14 @@ impl GlimtApp {
         }
         let at = what
             .strip_prefix("click:")
-            .and_then(|at| at.split_once(','));
-        if let Some((Ok(x), Ok(y))) = at.map(|(x, y)| (x.parse(), y.parse())) {
-            let pos = egui::pos2(x, y);
+            .and_then(|at| at.split_once(','))
+            .and_then(|(x, y)| Some(egui::pos2(x.parse().ok()?, y.parse().ok()?)));
+        // The button for the menu is at the right end of the bar.
+        let more = egui::pos2(
+            ctx.content_rect().max.x - FLOAT - 16.0,
+            SHEET_TOP + BAR / 2.0,
+        );
+        if let Some(pos) = at.or((what == "more").then_some(more)) {
             self.inject.push(egui::Event::PointerMoved(pos));
             for pressed in [true, false] {
                 self.inject.push(egui::Event::PointerButton {
@@ -741,29 +744,31 @@ impl GlimtApp {
         }
     }
 
-    /// The menu bar in the window. Returns what was chosen.
-    fn menu_bar(&self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
-        let mut chosen = None;
-        let fill = theme::side(ui.visuals());
-        egui::Panel::top("menu")
-            .exact_size(MENU_BAR)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(fill)
-                    .inner_margin(egui::Margin::symmetric(6, 0)),
-            )
-            .show(ui, |ui| {
-                ui.add_space((MENU_BAR - ui.spacing().interact_size.y) / 2.0);
-                egui::MenuBar::new().ui(ui, |ui| {
-                    for (name, items) in commands::MENUS {
-                        ui.menu_button(*name, |ui| {
-                            menu_items(ui, items, status, &self.store.state.recent, &mut chosen);
-                        });
-                    }
-                });
-            });
-        chosen
+    /// The menus at the right end of the bar, from the right.
+    fn corner(&self, ui: &mut egui::Ui, status: Status, chosen: &mut Option<Command>) {
+        if self.fluent {
+            let more = icons::button(ui, Icon::More, strings::MORE, false, true);
+            self.menu(&more, commands::MORE, status, chosen);
+            more.on_hover_text(strings::MORE);
+        }
+        let look = icons::button(ui, Icon::Look, strings::LOOK, false, true);
+        self.menu(&look, commands::LOOK, status, chosen);
+        look.on_hover_text(strings::LOOK);
+    }
+
+    fn menu(
+        &self,
+        button: &egui::Response,
+        items: &[Item],
+        status: Status,
+        chosen: &mut Option<Command>,
+    ) {
+        let mut popup = egui::Popup::menu(button).align(egui::RectAlign::BOTTOM_END);
+        if self.fluent {
+            popup = popup.style(theme::flyout).gap(4.0);
+        }
+        let recent = &self.store.state.recent;
+        popup.show(|ui| menu_items(ui, items, status, recent, self.fluent, chosen));
     }
 
     /// The row above the pages: panel, tabs, search and look.
@@ -777,8 +782,9 @@ impl GlimtApp {
             if command_button(ui, Icon::Panel, panel, status).clicked() {
                 chosen = Some(panel);
             }
-            // Room for three buttons after the tabs.
-            let room = ui.available_width() - 3.0 * (icons::BUTTON + 6.0) - FLOAT;
+            // Room for the buttons after the tabs.
+            let buttons = if self.fluent { 4.0 } else { 3.0 };
+            let room = ui.available_width() - buttons * (icons::BUTTON + 6.0) - FLOAT;
             let size = egui::vec2(self.tabs.width().min(room), tabs::HEIGHT);
             let action = ui
                 .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -794,11 +800,7 @@ impl GlimtApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(FLOAT);
-                let look = icons::button(ui, Icon::Look, strings::LOOK, false, true);
-                egui::Popup::menu(&look)
-                    .align(egui::RectAlign::BOTTOM_END)
-                    .show(|ui| menu_items(ui, commands::LOOK, status, &[], &mut chosen));
-                look.on_hover_text(strings::LOOK);
+                self.corner(ui, status, &mut chosen);
                 let searching = self.panel == Some(Panel::Search);
                 let hint = hint(ui, Command::Search);
                 let search = icons::button(ui, Icon::Search, strings::SEARCH, searching, true);
@@ -1170,7 +1172,7 @@ impl GlimtApp {
     }
 
     /// What is shown when no file is open.
-    fn start(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+    fn start(&mut self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
         let ctx = ui.ctx().clone();
         let (mut chosen, mut reopen) = (None, false);
         let mut area = ui.max_rect().shrink(SHEET_TOP);
@@ -1192,7 +1194,8 @@ impl GlimtApp {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.add_space((area.height() * 0.09).min(56.0));
+                    let least = if self.fluent { BAR } else { 0.0 };
+                    ui.add_space((area.height() * 0.09).clamp(least, 56.0));
                     if !self.held_back.is_empty() {
                         ui.label(medium(strings::RESTORE_TITLE, 16.0));
                         ui.add_space(4.0);
@@ -1246,6 +1249,22 @@ impl GlimtApp {
                     ui.add_space(20.0);
                 });
         });
+        if self.fluent {
+            // At the same place as over a document.
+            let window = ui.max_rect();
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(window.max.x - 100.0, SHEET_TOP),
+                egui::pos2(window.max.x, SHEET_TOP + BAR),
+            );
+            let bar = egui::UiBuilder::new()
+                .max_rect(bar)
+                .layout(Layout::right_to_left(Align::Center));
+            ui.scope_builder(bar, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(FLOAT);
+                self.corner(ui, status, &mut chosen);
+            });
+        }
         if reopen {
             let tabs = std::mem::take(&mut self.held_back);
             self.reopen(&tabs, 0, true);
@@ -1539,14 +1558,10 @@ impl eframe::App for GlimtApp {
             }
         }
 
-        let mut chosen = None;
-        if self.menu_in_window {
-            chosen = self.menu_bar(ui, status);
-        }
         let behind = egui::Frame::new().fill(theme::side(&ctx.global_style().visuals));
         let central = egui::CentralPanel::default().frame(behind);
         let command = if self.tabs.len() == 0 && self.opening.is_none() {
-            central.show(ui, |ui| self.start(ui)).inner
+            central.show(ui, |ui| self.start(ui, status)).inner
         } else {
             let window = ui.available_rect_before_wrap();
             let command = ui
@@ -1568,7 +1583,7 @@ impl eframe::App for GlimtApp {
             ui.scope_builder(above, |ui| self.panel_handle(ui));
             command
         };
-        if let Some(command) = chosen.or(command) {
+        if let Some(command) = command {
             self.run(command, &ctx, frame);
         }
         self.password_modal(&ctx);
@@ -1673,8 +1688,12 @@ fn menu_items(
     items: &[Item],
     status: Status,
     recent: &[String],
+    fluent: bool,
     chosen: &mut Option<Command>,
 ) {
+    if fluent {
+        return flyout_items(ui, items, status, recent, chosen);
+    }
     ui.set_min_width(200.0);
     for item in items {
         match item {
@@ -1685,7 +1704,9 @@ fn menu_items(
                 ui.label(RichText::new(*text).weak());
             }
             Item::Menu(name, items) => {
-                ui.menu_button(*name, |ui| menu_items(ui, items, status, recent, chosen));
+                ui.menu_button(*name, |ui| {
+                    menu_items(ui, items, status, recent, fluent, chosen)
+                });
             }
             Item::Recent => {
                 if recent.is_empty() {
@@ -1731,6 +1752,119 @@ fn menu_items(
                 });
                 if response.inner.clicked() {
                     *chosen = Some(command);
+                }
+            }
+        }
+    }
+}
+
+/// The same in the style of Windows 11 (`theme::flyout`).
+fn flyout_items(
+    ui: &mut egui::Ui,
+    items: &[Item],
+    status: Status,
+    recent: &[String],
+    chosen: &mut Option<Command>,
+) {
+    const ROW: egui::Vec2 = egui::vec2(0.0, 30.0);
+    const MARK: f32 = 16.0;
+    let choice = |command: Command| {
+        commands::LOOK
+            .iter()
+            .any(|i| matches!(i, Item::Do(c) if *c == command))
+    };
+    ui.set_min_width(220.0);
+    for item in items {
+        match item {
+            Item::Line => {
+                // As wide as the rows, once their width is known.
+                let width = if ui.is_sizing_pass() {
+                    0.0
+                } else {
+                    ui.available_width()
+                };
+                let size = egui::vec2(width, 5.0);
+                let (row, _) = ui.allocate_exact_size(size, Sense::empty());
+                // From edge to edge, past the margin.
+                let line = ui.visuals().widgets.noninteractive.bg_stroke;
+                ui.painter()
+                    .hline(row.x_range().expand(4.0), row.center().y, line);
+            }
+            Item::Title(text) => {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(26.0);
+                    ui.add_space(11.0);
+                    ui.label(RichText::new(*text).size(12.0).weak());
+                });
+            }
+            Item::Menu(name, items) => {
+                let button =
+                    egui::Button::new(*name)
+                        .min_size(ROW)
+                        .right_text(egui::AtomExt::atom_size(
+                            egui::AtomKind::Empty,
+                            egui::vec2(10.0, 10.0),
+                        ));
+                let (row, _) = egui::containers::menu::SubMenuButton::from_button(button)
+                    .ui(ui, |ui| flyout_items(ui, items, status, recent, chosen));
+                let at = row.rect.right_center() - egui::vec2(16.0, 0.0);
+                Icon::Right.paint(ui.painter(), at, 13.0, ui.visuals().weak_text_color());
+            }
+            Item::Recent => {
+                if recent.is_empty() {
+                    let none = egui::Button::new(strings::NO_RECENT).min_size(ROW);
+                    ui.add_enabled(false, none);
+                }
+                for (number, file) in recent.iter().enumerate() {
+                    let button = egui::Button::new(file_name(file)).min_size(ROW);
+                    if ui.add(button).on_hover_text(file).clicked() {
+                        *chosen = Some(Command::Recent(number));
+                    }
+                }
+            }
+            Item::Do(command) if choice(*command) => {
+                let (command, text) = (*command, command.text());
+                let space = egui::AtomExt::atom_size(egui::AtomKind::Empty, egui::vec2(MARK, MARK));
+                let checked = status.is_checked(command);
+                let mut row = ui.add(egui::Button::new((space, text)).min_size(ROW));
+                let several = command == Command::ShowRecent;
+                row.widget_info(|| {
+                    let role = if several {
+                        egui::Role::CheckBox
+                    } else {
+                        egui::Role::RadioButton
+                    };
+                    egui::WidgetInfo::selected(role, true, checked, text)
+                });
+                if checked {
+                    let at = row.rect.left_center() + egui::vec2(11.0 + MARK / 2.0, 0.0);
+                    let color = ui.visuals().text_color();
+                    if several {
+                        Icon::Check.paint(ui.painter(), at, MARK, color);
+                    } else {
+                        ui.painter().circle_filled(at, 2.5, color);
+                    }
+                }
+                match command {
+                    Command::PagesAuto => row = row.on_hover_text(strings::MODE_AUTO_HINT),
+                    Command::ShowRecent => row = row.on_hover_text(strings::SHOW_RECENT_HINT),
+                    _ => {}
+                }
+                if row.clicked() {
+                    *chosen = Some(command);
+                }
+            }
+            Item::Do(command) => {
+                let mut button = egui::Button::new(command.text()).min_size(ROW);
+                if let Some(shortcut) = command.shortcuts().first() {
+                    let keys = ui.ctx().format_shortcut(shortcut);
+                    button = button.shortcut_text(RichText::new(keys).size(12.0));
+                }
+                if ui
+                    .add_enabled(status.is_enabled(*command), button)
+                    .clicked()
+                {
+                    *chosen = Some(*command);
                 }
             }
         }
@@ -1948,7 +2082,7 @@ mod tests {
             let mut app = GlimtApp::new(&cc, opts, store);
             // The same places to click on both systems. The menu bar has a
             // test of its own.
-            app.menu_in_window = false;
+            app.fluent = false;
             // What a test does shows at once.
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
             Self {
@@ -2904,34 +3038,62 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_in_the_window_works() {
+    fn the_menu_behind_the_dots_works() {
+        let more = egui::pos2(800.0 - FLOAT - 16.0, SHEET_TOP + BAR / 2.0);
+        let look = more - egui::vec2(38.0, 0.0);
+        // Where a row of an open menu is.
+        let row = |h: &Harness, text: &str| {
+            let found = h.texts.iter().rev().find(|(t, ..)| t == text);
+            found.map(|(_, at, _)| at.center())
+        };
+        let choose = |h: &mut Harness, button: egui::Pos2, path: &[&str]| {
+            h.click(button);
+            for text in path {
+                for _ in 0..3 {
+                    h.step(|_| {});
+                }
+                let at = row(h, text).unwrap_or_else(|| panic!("{text}"));
+                h.move_to(at);
+                h.click(at);
+            }
+            for _ in 0..3 {
+                h.step(|_| {});
+            }
+            assert_eq!(row(h, strings::MENU_COPY), None, "{path:?}: still open");
+        };
+
         let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
-        h.app.menu_in_window = true;
+        h.app.fluent = true;
         h.until_sharp();
-        // Down through "Visa": every command there is reached.
-        let menu = egui::pos2(135.0, MENU_BAR / 2.0);
-        let mut seen = Vec::new();
-        for y in (36..260).step_by(6) {
-            h.app.set_panel(None);
-            h.app.tabs.current_mut().unwrap().set_fit(Fit::Width);
-            h.step(|_| {});
-            h.click(menu);
-            h.step(|_| {});
-            let before = h.view().zoom();
-            h.click(egui::pos2(150.0, y as f32));
-            h.step(|_| {});
-            seen.push((h.app.panel, h.view().fit(), h.view().zoom() > before));
-            h.key(Key::Escape);
+        // No wider than its rows need.
+        h.click(more);
+        for _ in 0..3 {
             h.step(|_| {});
         }
-        for expected in [
-            (Some(Panel::Pages), Fit::Width, false),
-            (None, Fit::Free, true),
-            (None, Fit::Free, false),
-            (None, Fit::Page, false),
-        ] {
-            assert!(seen.contains(&expected), "{expected:?}: {seen:?}");
-        }
+        let open = row(&h, strings::OPEN_BUTTON).unwrap();
+        assert!(more.x - open.x < 300.0, "{open:?}");
+        h.key(Key::Escape);
+        h.step(|_| {});
+        let zoom = h.view().zoom();
+        choose(&mut h, more, &[strings::MENU_ZOOM, strings::ZOOM_IN]);
+        assert!(h.view().zoom() > zoom);
+        choose(&mut h, more, &[strings::MENU_ZOOM, strings::FIT_PAGE]);
+        assert_eq!(h.view().fit(), Fit::Page);
+        choose(&mut h, more, &[strings::SELECT_ALL]);
+        assert!(h.doc().selection.is_some());
+        choose(&mut h, look, &[strings::MODE_SEPIA]);
+        assert!(h.app.status(false, false).is_checked(Command::PagesSepia));
+        choose(&mut h, more, &[strings::HELP]);
+        assert!(h.app.help);
+
+        // It is there without a document too, at the same place.
+        let mut h = Harness::new(Vec::new());
+        h.app.fluent = true;
+        h.step(|_| {});
+        choose(&mut h, look, &[strings::THEME_DARK]);
+        assert!(h.app.status(false, false).is_checked(Command::ThemeDark));
+        choose(&mut h, more, &[strings::HELP]);
+        assert!(h.app.help);
     }
 
     #[test]
