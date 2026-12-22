@@ -456,3 +456,13 @@ Första sidan tar lika lång tid som förut, inom mätfelet. Övriga testfiler �
 **Mätt** (M1 Pro, två körningar av varje, mot 0.1.2): text är oförändrad (119–120 fps, hopp 33 ms, första sidan 42 ms) och starten lika snabb. Programfilen är 83 kB större.
 
 Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället för 25 ms. Orsaken är att dokumentytan är 26 punkter högre, så att ofta två ritningar syns i stället för en. Med lika stor yta är versionerna lika: 25–33 ms i den mindre ytan och 117–121 ms i den större. Ritningar med en enda sida påverkas inte.
+
+## D-030 Sidopanelens bredd, sidhopp och rörelse (2026-12-22)
+
+**Underlag:** användarens synpunkter efter prov av D-028 på macOS.
+
+- **Sidopanelen är lika bred i alla vyer**, 250 punkter, och kan dras mellan 216 och 420 (högst halva fönstret). Dubbelklick på kanten återställer. Bredden sparas som `panel-width`. Detta ersätter de två bredderna i D-028. Från cirka 304 punkter visas sidorna två i bredd.
+- **Bladet ligger lika högt med och utan sidopanel**, så att flikarna bara flyttar sig i sidled.
+- **Mellanslag och Page Down går exakt en sida** när en sida får plats i fönstret. Tidigare gick de en fönsterhöjd, som efter D-028 även rymmer platsen för de svävande knapparna. Är sidan högre än fönstret går de fortfarande en fönsterhöjd, annars skulle text hoppas över.
+- **Rörelse:** zoom med knapp eller tangent (0,2 s), sidopanelen, valet i den och knapparna för nästa och föregående sida. Nyp och scroll följer fingrarna som förut. Vid zoom beställs skarpa sidor för slutläget direkt, så rörelsen försenar dem inte.
+- **Ingen rörelse** om systemet är inställt på det ("Minska rörelse" på macOS, animeringseffekter av på Windows). Läses vid start. Styrs av egui:s `animation_time`; testerna sätter den till 0.

@@ -12,7 +12,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ### Ändrat
 - Nya färger: varmt grått och bärnsten i ljust läge, grafit och bärnsten i mörkt.
-- Miniatyrerna ligger en i bredd, så att sidopanelen tar mindre plats.
+- Sidopanelens bredd går att dra och är densamma i alla vyer. Miniatyrerna ligger en eller två i bredd.
+- Zoom, sidopanelen och byte av sida visas med korta rörelser, om inte systemet är inställt på mindre rörelse.
+- Mellanslag och Page Down går exakt en sida när hela sidan får plats.
 - "Anpassa sida" lämnar plats för de svävande knapparna.
 
 ## [0.1.2] - 2026-12-22
