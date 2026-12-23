@@ -15,6 +15,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Filsläpp (D-029): `drops.rs` är gemensam, Windows mottagare är `windows_drop.rs` och Macs ligger i `macos_open.rs`. En bilaga har ingen sökväg: använd `Document::saved_at`, inte `path`, för allt som ska minnas en fil.
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
 - Kommandon (D-028): namn, kortkommandon och menyer finns bara i `glimt-app/src/commands.rs` och körs av `GlimtApp::run`. Macs menyrad (`MENUS`) görs i `macos_open.rs`. Windows har ingen menyrad utan knappen "…" (`MORE`) och menyer i Windows 11-stil (`GlimtApp::fluent`, `theme::flyout`) samt Segoe UI från systemet (D-031). Ikoner i `icons.rs`. De svävande knapparna får aldrig dölja dokumentets slut (`view::ROOM`).
+- Översta raden (D-032): på macOS är den titelrad, med systemets egna fönsterknappar. Höjd och plats kommer från `macos_open::top_row` (`TopRow`), aldrig från konstanter. Klickbara saker i raden måste ta emot drag (`Sense::click_and_drag`), annars flyttar de fönstret.
 - Utseende (D-020, D-028): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
 - Rörelse (D-030): egui:s `animation_time` styr allt och är 0 om systemet vill ha mindre rörelse. Zoom via knapp eller tangent går genom `Document::glide_zoom`; anropa `settle` innan något annat flyttar vyn.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
@@ -32,7 +33,7 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Varje större val loggas i `docs/decisions.md`.
 
 ## Bygg inte (v1)
-Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, sökning över flikar, regex-sökning, uppslagsvy, egen titelrad, filassociation/registerändringar på Windows.
+Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, sökning över flikar, regex-sökning, uppslagsvy, egen titelrad på Windows, filassociation/registerändringar på Windows.
 
 ## Kvalitetsgrindar (CI på PR:er, taggar och manuellt, D-016)
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar; den körs vid taggar och med `gh workflow run CI --ref GREN -f bench=true`.

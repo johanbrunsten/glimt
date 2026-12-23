@@ -7,6 +7,8 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ### Ändrat
 - Windows: menyraden är ersatt av knappen "…" till höger om flikarna, och menyerna följer Windows 11.
 - Windows: texten i programmet visas med Segoe UI.
+- macOS: flikarna, knapparna och valet av sidopanel ligger i fönstrets titelrad.
+- Raden med flikar går ända upp och ut i kanten, utan rundat hörn och mellanrum.
 
 ## [0.2.0] - 2026-12-22
 

@@ -28,10 +28,8 @@ use std::time::{Duration, Instant};
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 /// The row with the tabs, above the pages.
 const BAR: f32 = 48.0;
-/// Between the sheet with the document and the top of the window, when the
-/// side panel is beside it.
-const SHEET_TOP: f32 = 8.0;
-const SHEET_CORNER: u8 = 14;
+/// Always free in that row to move the window by, where it is the title bar.
+const GRIP: f32 = 56.0;
 /// Around the controls that float over the pages.
 const FLOAT: f32 = 12.0;
 /// Opening usually finishes sooner than this; saying "Öppnar…" would flicker.
@@ -99,6 +97,27 @@ struct Waiting {
     show: bool,
 }
 
+/// The row at the top of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopRow {
+    pub height: f32,
+    /// Where the system's window buttons end, if they are in the row. Then
+    /// the row is also what the window is moved by.
+    pub buttons: Option<f32>,
+}
+
+impl TopRow {
+    pub const PLAIN: Self = Self {
+        height: BAR,
+        buttons: None,
+    };
+
+    /// How narrow the side panel can be.
+    fn narrowest_panel(self) -> f32 {
+        panel::narrowest(self.buttons)
+    }
+}
+
 /// A link out of the document that the reader clicked.
 enum Leaving {
     Ask(Address),
@@ -154,6 +173,7 @@ pub struct GlimtApp {
     received: Vec<String>,
     /// As on Windows 11: no menu bar, but a button for the menu.
     fluent: bool,
+    top: TopRow,
     /// Keys to pretend were pressed, from a menu to a text field.
     inject: Vec<egui::Event>,
 }
@@ -223,6 +243,7 @@ impl GlimtApp {
             page_input: None,
             focus_page_input: false,
             received: Vec::new(),
+            top: TopRow::PLAIN,
             fluent: cfg!(not(target_os = "macos"))
                 || opts
                     .smoke_menu
@@ -533,6 +554,8 @@ impl GlimtApp {
                 }
                 if self.opts.smoke_menu.is_some() {
                     println!("menu_open={}", egui::Popup::is_any_open(ctx));
+                    let size = ctx.content_rect().size();
+                    println!("panel={:?} top={:?} size={size:?}", self.panel, self.top);
                 }
                 match self.opts.smoke_screenshot.take() {
                     Some(path) => measure::screenshot_and_close(ctx, path),
@@ -571,6 +594,18 @@ impl GlimtApp {
         if let Some(key) = what.strip_prefix("key:").and_then(|k| k.chars().next()) {
             crate::macos_open::press_key(key);
         }
+        #[cfg(target_os = "macos")]
+        if let Some((x, y)) = what
+            .strip_prefix("mouse:")
+            .and_then(|at| at.split_once(','))
+        {
+            if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                crate::macos_open::click(x, y);
+            }
+        }
+        if what == "fullscreen" {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+        }
         let at = what
             .strip_prefix("click:")
             .and_then(|at| at.split_once(','))
@@ -579,7 +614,7 @@ impl GlimtApp {
         let button = |number: f32| {
             let right = ctx.content_rect().max.x - FLOAT - icons::BUTTON / 2.0;
             let x = right - number * (icons::BUTTON + 6.0);
-            egui::pos2(x, SHEET_TOP + BAR / 2.0)
+            egui::pos2(x, self.top.height / 2.0)
         };
         let named = match what {
             "more" => Some(button(0.0)),
@@ -789,14 +824,17 @@ impl GlimtApp {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.horizontal_centered(|ui| {
-            ui.add_space(FLOAT);
+            // Clear of the window buttons, when the panel is not under them.
+            let taken = self.top.buttons.map_or(0.0, |x| x - ui.max_rect().min.x);
+            ui.add_space(taken.max(FLOAT));
             let panel = Command::Panel;
             if command_button(ui, Icon::Panel, panel, status).clicked() {
                 chosen = Some(panel);
             }
             // Room for the buttons after the tabs.
             let buttons = if self.fluent { 4.0 } else { 3.0 };
-            let room = ui.available_width() - buttons * (icons::BUTTON + 6.0) - FLOAT;
+            let grip = self.top.buttons.map_or(0.0, |_| GRIP);
+            let room = ui.available_width() - buttons * (icons::BUTTON + 6.0) - FLOAT - grip;
             let size = egui::vec2(self.tabs.width().min(room), tabs::HEIGHT);
             let action = ui
                 .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -846,7 +884,7 @@ impl GlimtApp {
         // Slow at both ends, and the same way back if it turns around.
         let part = part * part * (3.0 - 2.0 * part);
         let chosen = self.store.state.panel_width.unwrap_or(panel::WIDTH);
-        let width = panel::allowed_width(chosen, ui.available_width());
+        let width = panel::allowed_width(chosen, ui.available_width(), self.top.narrowest_panel());
         let at = self.tabs.current().and_then(|doc| {
             let view = doc.view.as_ref()?;
             Some((doc.id, view.current_page()))
@@ -856,7 +894,8 @@ impl GlimtApp {
         let margin = egui::Margin {
             left: 12,
             right: 12,
-            top: 12,
+            // In line with the tabs.
+            top: ((self.top.height - panel::HEADER) / 2.0) as i8,
             bottom: 0,
         };
         let whole = ui.available_rect_before_wrap();
@@ -876,7 +915,11 @@ impl GlimtApp {
         let mut child = ui.new_child(inside);
         let ui = &mut child;
         ui.shrink_clip_rect(slot);
-        let choice = panel::header(ui, shown);
+        let choice = panel::header(
+            ui,
+            shown,
+            self.top.buttons.map(|x| x - f32::from(margin.left)),
+        );
         // The first document gets its place before it is ready.
         if let Some(doc) = self.tabs.current_mut() {
             match shown {
@@ -900,6 +943,25 @@ impl GlimtApp {
         }
     }
 
+    /// What the window is moved by, where the top row is its title bar. The
+    /// tabs and the buttons lie above it and work as usual.
+    fn window_handle(&self, ui: &mut egui::Ui) {
+        if self.top.buttons.is_none() {
+            return;
+        }
+        let mut row = ui.ctx().content_rect();
+        row.max.y = row.min.y + self.top.height;
+        let id = ui.scope_id().with("window handle");
+        let handle = ui.interact(row, id, Sense::click_and_drag());
+        if handle.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        #[cfg(target_os = "macos")]
+        if handle.double_clicked() {
+            crate::macos_open::title_double_clicked();
+        }
+    }
+
     /// The edge of the side panel, which can be dragged. A double click
     /// gives it its usual width back.
     fn panel_handle(&mut self, ui: &mut egui::Ui) {
@@ -917,7 +979,9 @@ impl GlimtApp {
         if edge.double_clicked() {
             self.store.state.panel_width = None;
         } else if let Some(at) = edge.interact_pointer_pos().filter(|_| edge.dragged()) {
-            let width = panel::allowed_width(at.x - window.min.x, window.width());
+            let width = at.x - window.min.x;
+            let least = self.top.narrowest_panel();
+            let width = panel::allowed_width(width, window.width(), least);
             self.store.state.panel_width = Some(width.round());
         }
     }
@@ -930,27 +994,18 @@ impl GlimtApp {
         modal_open: bool,
         status: Status,
     ) -> Option<Command> {
-        let mut area = ui.max_rect();
+        let area = ui.max_rect();
         let visuals = ui.visuals();
         let line = visuals.widgets.noninteractive.bg_stroke;
-        // The same with and without the side panel, so that the tabs only
-        // move sideways.
-        area.min.y += SHEET_TOP;
-        let corners = egui::CornerRadius {
-            nw: SHEET_CORNER,
-            ..egui::CornerRadius::ZERO
-        };
         let painter = ui.painter();
-        painter.rect(
-            area,
-            corners,
-            theme::surface(visuals),
-            line,
-            StrokeKind::Outside,
-        );
-        let (bar, pages) = area.split_top_bottom_at_y(area.min.y + BAR);
+        painter.rect_filled(area, 0.0, theme::surface(visuals));
+        let (bar, pages) = area.split_top_bottom_at_y(area.min.y + self.top.height);
         painter.rect_filled(pages, 0.0, theme::canvas(visuals));
         painter.hline(pages.x_range(), pages.min.y, line);
+        if area.min.x > 0.0 {
+            // Beside the side panel.
+            painter.vline(area.min.x + 0.5, area.y_range(), line);
+        }
         let chosen = ui
             .scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
                 self.bar(ui, status)
@@ -1187,27 +1242,20 @@ impl GlimtApp {
     fn start(&mut self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
         let ctx = ui.ctx().clone();
         let (mut chosen, mut reopen) = (None, false);
-        let mut area = ui.max_rect().shrink(SHEET_TOP);
-        area.max.y += SHEET_TOP;
-        let visuals = ui.visuals();
-        let line = visuals.widgets.noninteractive.bg_stroke;
-        let corners = egui::CornerRadius {
-            nw: SHEET_CORNER,
-            ne: SHEET_CORNER,
-            ..Default::default()
-        };
-        let surface = theme::surface(visuals);
+        let area = ui.max_rect();
         ui.painter()
-            .rect(area, corners, surface, line, StrokeKind::Outside);
+            .rect_filled(area, 0.0, theme::surface(ui.visuals()));
         let width = (area.width() - 48.0).min(720.0);
-        let inner = egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
+        let mut inner =
+            egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
+        // What is scrolled away does not go under the buttons at the top.
+        inner.min.y += self.top.height;
         let inside = egui::UiBuilder::new().max_rect(inner);
         ui.scope_builder(inside, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    let least = if self.fluent { BAR } else { 0.0 };
-                    ui.add_space((area.height() * 0.09).clamp(least, 56.0));
+                    ui.add_space((area.height() * 0.03).min(16.0));
                     if !self.held_back.is_empty() {
                         ui.label(medium(strings::RESTORE_TITLE, 16.0));
                         ui.add_space(4.0);
@@ -1265,8 +1313,8 @@ impl GlimtApp {
             // At the same place as over a document.
             let window = ui.max_rect();
             let bar = egui::Rect::from_min_max(
-                egui::pos2(window.max.x - 100.0, SHEET_TOP),
-                egui::pos2(window.max.x, SHEET_TOP + BAR),
+                egui::pos2(window.max.x - 100.0, window.min.y),
+                egui::pos2(window.max.x, window.min.y + self.top.height),
             );
             let bar = egui::UiBuilder::new()
                 .max_rect(bar)
@@ -1546,6 +1594,10 @@ impl eframe::App for GlimtApp {
                 PageMode::Normal
             }
         });
+        #[cfg(target_os = "macos")]
+        if let Some(top) = crate::macos_open::top_row() {
+            self.top = top;
+        }
         self.collect_files(&ctx);
         self.poll_documents(&ctx);
 
@@ -1573,9 +1625,11 @@ impl eframe::App for GlimtApp {
         let behind = egui::Frame::new().fill(theme::side(&ctx.global_style().visuals));
         let central = egui::CentralPanel::default().frame(behind);
         let command = if self.tabs.len() == 0 && self.opening.is_none() {
+            self.window_handle(ui);
             central.show(ui, |ui| self.start(ui, status)).inner
         } else {
             let window = ui.available_rect_before_wrap();
+            self.window_handle(ui);
             let command = ui
                 .scope_builder(
                     egui::UiBuilder::new()
@@ -1602,6 +1656,13 @@ impl eframe::App for GlimtApp {
         self.link_modal(&ctx);
         self.help_modal(&ctx);
         self.error_modal(&ctx);
+        if modal_open {
+            // A dialog covers the window, which can still be moved.
+            egui::Area::new(egui::Id::unique("title bar"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(&ctx, |ui| self.window_handle(ui));
+        }
         self.remember(&ctx);
         self.smoke_clipboard(&ctx);
     }
@@ -2054,6 +2115,8 @@ mod tests {
         images: Vec<egui::Rect>,
         /// Texts of the last frame, where they are and what shows of them.
         texts: Vec<(String, egui::Rect, egui::Rect)>,
+        /// What the last frames asked of the window.
+        asked: Vec<ViewportCommand>,
         /// Last: dropped after the app.
         _finish: Finish,
     }
@@ -2104,6 +2167,7 @@ mod tests {
                 size: egui::vec2(800.0, 600.0),
                 images: Vec::new(),
                 texts: Vec::new(),
+                asked: Vec::new(),
                 _finish: Finish,
             }
         }
@@ -2134,6 +2198,9 @@ mod tests {
                 _ => None,
             });
             self.texts = texts.collect();
+            for viewport in output.viewport_output.values_mut() {
+                self.asked.append(&mut viewport.commands);
+            }
             // Nothing is drawn; egui insists that texture uploads are handled.
             output.textures_delta.clear();
         }
@@ -3041,17 +3108,17 @@ mod tests {
         h.shortcut(Modifiers::COMMAND, Key::F);
         assert_eq!(h.app.panel, Some(Panel::Search));
         // The button that closes it is the first in the bar.
-        let bar = |left: f32, top: f32| egui::pos2(left + FLOAT + 16.0, top + BAR / 2.0);
-        h.click(bar(panel::WIDTH, SHEET_TOP));
+        let bar = |left: f32| egui::pos2(left + FLOAT + 16.0, BAR / 2.0);
+        h.click(bar(panel::WIDTH));
         assert_eq!(h.app.panel, None);
         assert!(!h.doc().search.open);
-        h.click(bar(0.0, SHEET_TOP));
+        h.click(bar(0.0));
         assert_eq!(h.app.panel, Some(Panel::Pages));
     }
 
     #[test]
     fn the_menu_behind_the_dots_works() {
-        let more = egui::pos2(800.0 - FLOAT - 16.0, SHEET_TOP + BAR / 2.0);
+        let more = egui::pos2(800.0 - FLOAT - 16.0, BAR / 2.0);
         let look = more - egui::vec2(38.0, 0.0);
         // Where a row of an open menu is.
         let row = |h: &Harness, text: &str| {
@@ -3363,6 +3430,75 @@ mod tests {
         let between = widths.iter().filter(|w| **w > 400.0 && **w < whole.x);
         assert!(between.count() > 5, "{widths:?}");
         assert_eq!(widths.last(), Some(&whole.x));
+    }
+
+    #[test]
+    fn the_row_with_the_tabs_is_a_title_bar_on_macos() {
+        const ROW: TopRow = TopRow {
+            height: 52.0,
+            buttons: Some(93.0),
+        };
+        let files: Vec<_> = (0..12).map(|n| Pages::new(&format!("row{n}"), 1)).collect();
+        let mut h = Harness::new(vec![files[0].0.clone()]);
+        h.app.top = ROW;
+        h.until_sharp();
+        h.step(|_| {});
+        // Whether a drag from there moves the window.
+        let moves = |h: &mut Harness, x: f32| {
+            h.asked.clear();
+            h.press(egui::pos2(x, 26.0));
+            for step in 1..4 {
+                h.move_to(egui::pos2(x + 10.0 * step as f32, 30.0));
+            }
+            h.release(egui::pos2(x + 30.0, 30.0));
+            h.step(|_| {});
+            h.asked.contains(&ViewportCommand::StartDrag)
+        };
+        // The tabs begin after the buttons of the window.
+        let tab = h.app.tabs.place(0);
+        assert!(tab.min.x > 93.0, "{tab:?}");
+        assert!(!moves(&mut h, tab.center().x), "by a tab");
+        assert!(moves(&mut h, 650.0), "by the empty part");
+        assert!(!moves(&mut h, 800.0 - FLOAT - 16.0), "by a button");
+        assert!(moves(&mut h, 40.0), "between the buttons");
+
+        // With the panel its header is there instead.
+        h.app.set_panel(Some(Panel::Pages));
+        h.step(|_| {});
+        h.step(|_| {});
+        let place = |h: &Harness, text: &str| {
+            let found = h.texts.iter().find(|(t, ..)| t == text);
+            found.map(|(_, at, _)| *at).expect("text not shown")
+        };
+        let pages = place(&h, strings::PANEL_PAGES);
+        assert!(pages.min.x > 93.0 && pages.max.y < 52.0, "{pages:?}");
+        let search = place(&h, strings::SEARCH);
+        let edge = h.app.panel_edge.expect("no panel");
+        assert!(search.max.x < edge - 12.0, "{search:?} {edge}");
+        assert!(!moves(&mut h, pages.center().x), "by the header");
+        h.click(search.center());
+        assert_eq!(h.app.panel, Some(Panel::Search));
+
+        // However many tabs, there is something to hold.
+        for file in &files[1..] {
+            h.drop_file(file.0.clone());
+        }
+        h.until("tabs", |a| a.tabs.len() == 12 && a.opening.is_none());
+        h.step(|_| {});
+        let free = 800.0 - FLOAT - 2.0 * (icons::BUTTON + 6.0) - 20.0;
+        assert!(moves(&mut h, free), "beside many tabs");
+
+        // Also under a dialog.
+        h.app.help = true;
+        h.step(|_| {});
+        h.step(|_| {});
+        assert!(moves(&mut h, free), "with a dialog");
+        h.app.help = false;
+
+        // Elsewhere the system has a title bar of its own.
+        h.app.top = TopRow::PLAIN;
+        h.step(|_| {});
+        assert!(!moves(&mut h, free), "without a title bar");
     }
 
     #[test]
