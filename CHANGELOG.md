@@ -4,6 +4,9 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ## [Unreleased]
 
+### Ändrat
+- Flikar som inte är aktiva har en svag ram, så att det syns att de är flikar.
+
 ### Skydd för känsliga dokument
 - Kopierad text stannar på datorn. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
 - macOS: systemet nekar Glimt nätet så länge programmet är igång.

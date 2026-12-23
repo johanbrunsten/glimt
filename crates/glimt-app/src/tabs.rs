@@ -248,6 +248,10 @@ impl Tabs {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let pill = Rect::from_min_max(rect.min, rect.max - vec2(SPACE, 0.0));
         painter.rect_filled(pill, 9.0, fill);
+        if !active {
+            let edge = egui::Stroke::new(1.0, theme::tab_edge(visuals));
+            painter.rect_stroke(pill, 9.0, edge, egui::StrokeKind::Inside);
+        }
         if response.has_focus() {
             icons::focus_ring(&painter, pill, visuals);
         }
