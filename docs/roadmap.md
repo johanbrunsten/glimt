@@ -10,7 +10,7 @@ Utkast 2026-12-23. Ordningen kan ändras. Inget här är byggt om det inte står
 
 En funktion som inte klarar punkt 1 byggs inte.
 
-## 0.3 Skydd, språk och sökning
+## 0.3 Skydd, inställningsfönster, språk och sökning
 
 ### Skydd (byggs först)
 - **Delning av kopierad text mellan enheter** är avstängd som förval. Att kopiera och klistra in på samma dator fungerar alltid. Delningen slås på i inställningsfönstret, efter en varning om hur texten överförs på det egna systemet.
@@ -40,7 +40,6 @@ Organisationen kan även låsa senaste filer, läsposition och återöppning av 
 - Sökning i alla öppna flikar.
 - Bokmärken på sidor, sparade lokalt.
 - Utskrift genom systemets egen dialog.
-- Alt-tangenten öppnar menyn på Windows.
 
 ## 0.4 Kommentarer
 
