@@ -250,9 +250,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
     phase("settings_read");
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(strings::APP_NAME)
-        // The one of the program itself. Otherwise eframe shows its own, in
-        // the Dock as well.
-        .with_icon(eframe::egui::IconData::default())
+        .with_icon(window_icon())
         .with_inner_size([1100.0, 800.0])
         .with_min_inner_size([640.0, 360.0])
         // macOS: the tabs are in the title bar (macos_open::install_top_row).
@@ -331,9 +329,28 @@ fn take_drops(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
     }
 }
 
+/// The icon in the title bar and the taskbar on Windows. macOS takes the one
+/// of the bundle when it gets an empty one; without any, eframe shows its own.
+fn window_icon() -> eframe::egui::IconData {
+    if cfg!(windows) {
+        let png = include_bytes!("../../../assets/icon/glimt-256.png");
+        eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+    } else {
+        eframe::egui::IconData::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_of_the_window_can_be_read() {
+        // On Windows a missing icon would only show in the taskbar.
+        let png = include_bytes!("../../../assets/icon/glimt-256.png");
+        let icon = eframe::icon_data::from_png_bytes(png).unwrap_or_default();
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 
     #[test]
     fn the_windows_resources_have_the_version() {
