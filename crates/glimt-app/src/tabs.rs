@@ -14,6 +14,8 @@ const WIDEST: f32 = 240.0;
 const SPACE: f32 = 4.0;
 const NARROWEST: f32 = 96.0;
 const CLOSE: f32 = 18.0;
+/// Where the row goes on past its end, the last part fades.
+const FADE: f32 = 28.0;
 /// The paper clip of an attachment.
 const CLIP: f32 = 14.0;
 
@@ -165,13 +167,47 @@ impl Tabs {
         first.translate(vec2(first.width() * number as f32, 0.0))
     }
 
-    /// Shows the row. Returns what the reader did.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<TabAction> {
+    /// Whether all tabs show at once in a row of this width.
+    pub fn fit(&self, room: f32) -> bool {
+        NARROWEST * self.list.len() as f32 <= room
+    }
+
+    /// The names of all, for when they do not. Returns the one chosen.
+    pub fn list(&self, ui: &mut egui::Ui, just_opened: bool) -> Option<TabAction> {
+        let mut action = None;
+        ui.set_max_width(420.0);
+        ui.spacing_mut().button_padding.x = 10.0;
+        let height = (ui.ctx().content_rect().height() - 120.0).clamp(120.0, 560.0);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .show(ui, |ui| {
+                for (number, doc) in self.list.iter().enumerate() {
+                    let active = number == self.active;
+                    let button = egui::Button::new(self.title(number))
+                        .selected(active)
+                        .min_size(vec2(200.0, 28.0))
+                        .truncate();
+                    let row = ui.add(button).on_hover_text(whole_name(doc));
+                    if active && just_opened {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if row.clicked() {
+                        action = Some(TabAction::Select(number));
+                    }
+                }
+            });
+        action
+    }
+
+    /// Shows the row, on a ground of this colour. Returns what the reader did.
+    pub fn show(&mut self, ui: &mut egui::Ui, ground: egui::Color32) -> Option<TabAction> {
         let mut action = None;
         let count = self.list.len();
         let width = (ui.available_width() / count.max(1) as f32).clamp(NARROWEST, WIDEST);
         ui.spacing_mut().item_spacing.x = 0.0;
-        egui::ScrollArea::horizontal()
+        // An ordinary mouse wheel moves the row too.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        let shown = egui::ScrollArea::horizontal()
             .id_salt("tabs")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
@@ -187,10 +223,26 @@ impl Tabs {
                         action = Some(a);
                     }
                     if number == self.active && std::mem::take(&mut self.reveal) {
-                        ui.scroll_to_rect(rect, None);
+                        // Clear of the part that fades.
+                        ui.scroll_to_rect(rect.expand2(vec2(FADE, 0.0)), None);
                     }
                 }
             });
+        let (area, before) = (shown.inner_rect, shown.state.clamped_offset().x);
+        let after = shown.content_size.x - area.width() - before;
+        for (more, edge, inwards) in [(before, area.min.x, FADE), (after, area.max.x, -FADE)] {
+            // Not at once, but as the row begins to move.
+            let part = (more / FADE).clamp(0.0, 1.0);
+            if part > 0.0 {
+                fade(
+                    ui.painter(),
+                    area,
+                    edge,
+                    inwards,
+                    ground.gamma_multiply(part),
+                );
+            }
+        }
         action
     }
 
@@ -298,12 +350,27 @@ impl Tabs {
                 action = None;
             }
         }
-        response.on_hover_ui(|ui| {
-            ui.label(match doc.saved_at() {
-                Some(path) => path.to_string_lossy(),
-                None => strings::attachment_hint(&doc.name).into(),
-            });
-        });
+        response.on_hover_text(whole_name(doc));
         action
     }
+}
+
+/// Where a document is, or that it is an attachment.
+fn whole_name(doc: &Document) -> String {
+    match doc.saved_at() {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => strings::attachment_hint(&doc.name),
+    }
+}
+
+/// Covers what is at the edge, less and less further in.
+fn fade(painter: &egui::Painter, area: Rect, edge: f32, inwards: f32, color: egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (x, color) in [(edge, color), (edge + inwards, egui::Color32::TRANSPARENT)] {
+        mesh.colored_vertex(pos2(x, area.min.y), color);
+        mesh.colored_vertex(pos2(x, area.max.y), color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
 }

@@ -6,6 +6,8 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ### Ändrat
 - Flikar som inte är aktiva har en svag ram, så att det syns att de är flikar.
+- När alla flikar inte får plats visar en nedåtpil en lista över alla öppna dokument med hela namnen, och raden tonas ut i kanten där det finns fler.
+- Vanligt mushjul rullar flikraden när pekaren är över den.
 
 ### Skydd för känsliga dokument
 - Kopierad text stannar på datorn. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
