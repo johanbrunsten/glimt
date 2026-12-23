@@ -1,7 +1,10 @@
 //! The interface's colours in light and dark. Warm grey and graphite, with
 //! amber as the accent in both (decision D-028). The tests hold them to WCAG AA.
 
-use eframe::egui::{style::WidgetVisuals, Color32, Context, CornerRadius, Stroke, Theme, Visuals};
+use eframe::egui::{
+    style::WidgetVisuals, vec2, Color32, Context, CornerRadius, Margin, Shadow, Stroke, Style,
+    Theme, Visuals,
+};
 
 struct Palette {
     /// The side panel, and what is behind the document's sheet.
@@ -103,6 +106,34 @@ pub fn outline_choices(ui: &mut eframe::egui::Ui) {
     let widget = &mut visuals.widgets.inactive;
     widget.bg_fill = visuals.extreme_bg_color;
     widget.bg_stroke = Stroke::new(1.0, edge);
+}
+
+/// Menus as in Windows 11: rows of even height, a quiet mark without an edge.
+pub fn flyout(style: &mut Style) {
+    eframe::egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = vec2(11.0, 0.0);
+    style.spacing.item_spacing = vec2(8.0, 2.0);
+    style.spacing.menu_margin = Margin::same(4);
+    let v = &mut style.visuals;
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.popup_shadow = Shadow {
+        offset: [0, 8],
+        blur: 16,
+        spread: 0,
+        color: Color32::from_black_alpha(if v.dark_mode { 66 } else { 36 }),
+    };
+    let widgets = &mut v.widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::same(4);
+    }
+    // The text keeps its colour under the pointer.
+    widgets.hovered.fg_stroke = widgets.inactive.fg_stroke;
+    widgets.open.fg_stroke = widgets.inactive.fg_stroke;
 }
 
 macro_rules! colours {

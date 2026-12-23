@@ -1,6 +1,6 @@
 //! Everything the menus can do, with names and shortcuts. The menu bar of
-//! macOS (`macos_open.rs`) and the one in the window on Windows are both
-//! made from [`MENUS`].
+//! macOS (`macos_open.rs`) is made from [`MENUS`]. Windows has no menu bar,
+//! but a button with [`MORE`] (D-031).
 
 use crate::strings;
 use eframe::egui::{Key, KeyboardShortcut, Modifiers};
@@ -64,6 +64,32 @@ pub const LOOK: &[Item] = &[
     Do(C::ShowRecent),
 ];
 
+/// Behind the button "…" on Windows: what has no button of its own, and what
+/// is looked for in a menu.
+pub const MORE: &[Item] = &[
+    Do(C::Open),
+    Item::Menu(strings::OPEN_RECENT, &[Item::Recent]),
+    Line,
+    Do(C::Copy),
+    Do(C::SelectAll),
+    Line,
+    Do(C::GoToPage),
+    Item::Menu(
+        strings::MENU_ZOOM,
+        &[
+            Do(C::ZoomIn),
+            Do(C::ZoomOut),
+            Line,
+            Do(C::ActualSize),
+            Do(C::FitWidth),
+            Do(C::FitPage),
+        ],
+    ),
+    Line,
+    Do(C::Help),
+];
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub const MENUS: &[(&str, &[Item])] = &[
     (
         strings::MENU_FILE,
@@ -280,6 +306,17 @@ mod tests {
             assert_eq!(Command::from_tag(command.tag()), command);
         }
         assert_eq!(listed.len(), ALL.len());
+        // Windows: the others have a button, a tab or a shortcut.
+        let more = commands(MORE);
+        for command in ALL.iter().filter(|c| !more.contains(c)) {
+            let other = [C::CloseTab, C::NextTab, C::PreviousTab, C::Panel, C::Search];
+            let hits = [C::NextHit, C::PreviousHit];
+            let look = commands(LOOK);
+            assert!(
+                other.contains(command) || hits.contains(command) || look.contains(command),
+                "{command:?}"
+            );
+        }
         assert_eq!(Command::from_tag(C::Recent(3).tag()), C::Recent(3));
         assert!(C::Recent(crate::state::MAX_RECENT).tag() < 64);
     }

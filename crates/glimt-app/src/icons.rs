@@ -25,6 +25,8 @@ pub enum Icon {
     FitWidth,
     File,
     Clip,
+    More,
+    Check,
 }
 
 type Line = &'static [(f32, f32)];
@@ -81,6 +83,8 @@ impl Icon {
                 ],
                 &[(14.0, 3.0), (14.0, 7.0), (18.0, 7.0)],
             ],
+            Self::More => &[],
+            Self::Check => &[&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.5)]],
             Self::Clip => &[&[
                 (21.44, 11.05),
                 (12.25, 20.24),
@@ -123,6 +127,11 @@ impl Icon {
             painter.add(Shape::line(line.iter().copied().map(at).collect(), stroke));
         }
         match self {
+            Self::More => {
+                for x in [5.0, 12.0, 19.0] {
+                    painter.add(Shape::circle_filled(at((x, 12.0)), 1.9 * k, color));
+                }
+            }
             Self::Search => {
                 let ring = CircleShape::stroke(at((10.5, 10.5)), 6.5 * k, stroke);
                 painter.add(ring);

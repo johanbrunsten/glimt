@@ -2,6 +2,12 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
+## [Unreleased]
+
+### Ändrat
+- Windows: menyraden är ersatt av knappen "…" till höger om flikarna, och menyerna följer Windows 11.
+- Windows: texten i programmet visas med Segoe UI.
+
 ## [0.2.0] - 2026-12-22
 
 ### Nytt

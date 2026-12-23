@@ -484,3 +484,15 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Rörelse:** zoom med knapp eller tangent, sidopanelen, valet i den och knapparna för nästa och föregående sida. Nyp och scroll följer fingrarna som förut. Vid zoom beställs skarpa sidor för slutläget direkt, så rörelsen försenar dem inte.
 - **Zoomen rör sig som en fjäder utan översväng** och behåller farten när ett nytt steg kommer innan det förra är klart. Den första versionen startade om vid varje klick. Under rörelsen avrundas inga lägen till hela pixlar, och de skarpa rutorna för slutläget visas samtidigt först när rörelsen är klar. Tidigare byttes de in en och en i fel storlek, så att texten hoppade upp till 10 punkter. Bildfrekvensen var inte orsaken: `zoom_steps` i `--measure-scroll` gav cirka 120 bilder/s både före och efter (M1 Pro, en körning var).
 - **Ingen rörelse** om systemet är inställt på det ("Minska rörelse" på macOS, animeringseffekter av på Windows). Läses vid start. Styrs av egui:s `animation_time`; testerna sätter den till 0.
+
+## D-031 Windows får en egen meny och Segoe UI (2026-12-22)
+
+**Underlag:** användaren tyckte att menyraden i fönstret (D-028) kändes främmande i Windows och valde bland tre förslag: göra om menyraden, ersätta den med en knapp, eller det och flikar i titelraden.
+
+- **Knappen "…" ersätter menyraden på Windows.** Menyn (`commands::MORE`) har det som saknar egen knapp och det man letar efter i en meny. Övriga kommandon har knapp, flik eller kortkommando. Knappen och Utseende finns på samma plats i startvyn.
+- **Menyerna följer Windows 11** (`theme::flyout`, `flyout_items`): 30 punkter höga rader, markering utan kant, avdelare från kant till kant, punkt och bock för val. De ritas av egui och är inte systemets egna. Färgerna från D-028 är kvar.
+- **Segoe UI läses från Windows vid start** (`segoeui.ttf`, `seguisb.ttf`) och läggs före Inter, som har de tecken som saknas. Typsnittet får inte följa med programmet. Saknas filerna används Inter.
+- **macOS är oförändrat.** `GLIMT_SMOKE_MENU=more` visar Windows-menyn där, men med Inter.
+- **Avvaktar:** flikar i titelraden, som kräver en egen titelrad.
+
+**Kontroll:** CI sparar bilder av menyerna från Windows (`pictures-windows`), eftersom Segoe UI bara finns där.

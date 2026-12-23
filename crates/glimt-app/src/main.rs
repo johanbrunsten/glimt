@@ -71,9 +71,9 @@ mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
 dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
 GLIMT_SMOKE_PANEL=pages|outline|help visar sidopanelen eller hjälpen, och
 GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
-GLIMT_SMOKE_MENU=window visar menyraden i fönstret även på macOS, och
+GLIMT_SMOKE_MENU=more|look öppnar en meny som på Windows, även på macOS, och
 GLIMT_SMOKE_MENU=key:b trycker Cmd+B genom systemets menyrad (macOS), och
-GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, med menyraden där.
+GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, som det ser ut på Windows.
 GLIMT_SMOKE_DROP=FIL släpper filen på fönstret så som ett mejlprogram gör
 (macOS).
 GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
