@@ -134,9 +134,9 @@ pub const STILL_HINT: &str = "Zoom, sidopanel och markeringar byter läge direkt
 pub const STILL_SYSTEM: &str = "Påslaget i systemets inställningar.";
 pub const SHARE: &str = "Dela kopierad text mellan mina egna enheter";
 pub const SHARE_HINT: &str = if cfg!(target_os = "macos") {
-    "Gäller enheter med samma Apple-konto. Av: texten stannar på datorn."
+    "Gäller enheter med samma Apple-konto."
 } else {
-    "Gäller enheter med samma Microsoft- eller arbetskonto. Av: texten stannar på datorn."
+    "Gäller enheter med samma Microsoft- eller arbetskonto."
 };
 pub const SHARE_WARNING: &str = if cfg!(target_os = "macos") {
     "Text som du kopierar i Glimt kan då lämna datorn. Den skickas till dina egna enheter med \
