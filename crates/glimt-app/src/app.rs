@@ -177,6 +177,8 @@ pub struct GlimtApp {
     /// The colour the title bar was given.
     #[cfg(windows)]
     title_fill: Option<egui::Color32>,
+    /// The list of all documents was open in the last frame.
+    listing: bool,
     /// A smoke test has pressed or dropped what it was to.
     rehearsed: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
@@ -252,6 +254,7 @@ impl GlimtApp {
             top: TopRow::PLAIN,
             #[cfg(windows)]
             title_fill: None,
+            listing: false,
             rehearsed: false,
             fluent: cfg!(not(target_os = "macos"))
                 || opts
@@ -586,7 +589,8 @@ impl GlimtApp {
         // A slow computer does not get that far in time.
         let half = self.opts.smoke_duration.map(|limit| limit / 2);
         let late = half.is_some_and(|half| self.opts.started.elapsed() >= half);
-        if self.frames < SETTLED && !late {
+        let opening = self.opening.is_some() || !self.queue.is_empty();
+        if (self.frames < SETTLED || opening) && !late {
             ctx.request_repaint();
             return;
         }
@@ -851,15 +855,21 @@ impl GlimtApp {
             // Room for the buttons after the tabs.
             let buttons = if self.fluent { 4.0 } else { 3.0 };
             let grip = self.top.buttons.map_or(0.0, |_| GRIP);
-            let room = ui.available_width() - buttons * (icons::BUTTON + 6.0) - FLOAT - grip;
+            let mut room = ui.available_width() - buttons * (icons::BUTTON + 6.0) - FLOAT - grip;
+            let all_fit = self.tabs.fit(room);
+            if !all_fit {
+                room -= icons::BUTTON + 6.0;
+            }
+            let ground = self.row_fill(ui.visuals());
             let size = egui::vec2(self.tabs.width().min(room), tabs::HEIGHT);
             let action = ui
                 .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_size(size);
-                    self.tabs.show(ui)
+                    self.tabs.show(ui, ground)
                 })
                 .inner;
-            if let Some(action) = action {
+            let listed = (!all_fit).then(|| self.tab_list(ui)).flatten();
+            if let Some(action) = listed.or(action) {
                 self.tab_action(action, &ctx);
             }
             if command_button(ui, Icon::Plus, Command::Open, status).clicked() {
@@ -881,6 +891,19 @@ impl GlimtApp {
             });
         });
         chosen
+    }
+
+    /// The button that lists all documents, when their tabs do not fit.
+    fn tab_list(&mut self, ui: &mut egui::Ui) -> Option<TabAction> {
+        let button = icons::button(ui, Icon::Down, strings::ALL_TABS, false, true);
+        let mut popup = egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_END);
+        if self.fluent {
+            popup = popup.style(theme::flyout).gap(4.0);
+        }
+        let just_opened = !std::mem::replace(&mut self.listing, popup.is_open());
+        let list = popup.show(|ui| self.tabs.list(ui, just_opened));
+        button.on_hover_text(strings::ALL_TABS);
+        list.and_then(|list| list.inner)
     }
 
     /// The left side of the button for the side panel, where it is above the
@@ -2724,6 +2747,73 @@ mod tests {
         h.shortcut(Modifiers::COMMAND, Key::W);
         assert!(h.app.tabs.current().is_none());
         h.step(|_| {});
+    }
+
+    #[test]
+    fn tabs_that_do_not_fit_can_be_listed_and_scrolled_to() {
+        let files: Vec<_> = (0..12)
+            .map(|n| Pages::new(&format!("many{n:02}"), 1))
+            .collect();
+        let mut h = Harness::new(files.iter().map(|f| f.0.clone()).collect());
+        until_tabs(&mut h, 12);
+        // The row glides to the tab that is shown.
+        for _ in 0..60 {
+            h.step(|_| {});
+        }
+        // The last tab is active and shows whole, the first does not.
+        let row = 0.0..h.size.x;
+        assert_eq!(h.app.tabs.active(), 11);
+        assert!(row.contains(&h.app.tabs.place(11).max.x));
+        let hidden = h.app.tabs.place(0).min.x;
+        assert!(hidden < 0.0, "{hidden}");
+
+        // An ordinary wheel moves the row.
+        let over = h.app.tabs.place(11).center();
+        h.move_to(over);
+        for _ in 0..40 {
+            h.step(|i| {
+                i.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                });
+            });
+        }
+        assert!(h.app.tabs.place(0).min.x > hidden + 100.0);
+        assert_eq!(h.app.tabs.active(), 11);
+
+        // The button after the tabs lists them all, also in Windows style.
+        for (fluent, wanted) in [(false, 9), (true, 10)] {
+            h.app.fluent = fluent;
+            h.step(|_| {});
+            h.step(|_| {});
+            let buttons = if fluent { 4.0 } else { 3.0 };
+            let step = icons::BUTTON + 6.0;
+            let x = h.size.x - FLOAT - buttons * step - icons::BUTTON / 2.0;
+            h.click(egui::pos2(x, h.app.top.height / 2.0));
+            h.step(|_| {});
+            h.step(|_| {});
+            assert!(egui::Popup::is_any_open(&h.ctx), "fluent {fluent}");
+            let name = format!("many{wanted:02}");
+            let below = h.app.top.height;
+            let row = h.texts.iter().find(|(text, at, clip)| {
+                text.contains(&name) && at.min.y > below && clip.contains(at.center())
+            });
+            let at = row.expect("no such row").1.center();
+            h.click(at);
+            assert_eq!(h.app.tabs.active(), wanted);
+            h.step(|_| {});
+            assert!(!egui::Popup::is_any_open(&h.ctx));
+        }
+
+        // With few left there is no such button.
+        while h.app.tabs.len() > 3 {
+            h.shortcut(Modifiers::COMMAND, Key::W);
+        }
+        h.step(|_| {});
+        assert!(h.app.tabs.fit(400.0));
     }
 
     #[test]

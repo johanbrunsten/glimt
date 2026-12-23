@@ -133,6 +133,7 @@ pub fn version(number: &str) -> String {
 }
 
 pub const CLOSE_TAB: &str = "Stäng fliken";
+pub const ALL_TABS: &str = "Alla öppna dokument";
 pub const PANEL: &str = "Sidopanel";
 pub const PANEL_PAGES: &str = "Sidor";
 pub const PANEL_OUTLINE: &str = "Innehåll";
