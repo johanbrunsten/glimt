@@ -174,6 +174,8 @@ pub struct GlimtApp {
     /// As on Windows 11: no menu bar, but a button for the menu.
     fluent: bool,
     top: TopRow,
+    /// A smoke test has pressed or dropped what it was to.
+    rehearsed: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
     inject: Vec<egui::Event>,
 }
@@ -244,6 +246,7 @@ impl GlimtApp {
             focus_page_input: false,
             received: Vec::new(),
             top: TopRow::PLAIN,
+            rehearsed: false,
             fluent: cfg!(not(target_os = "macos"))
                 || opts
                     .smoke_menu
@@ -570,26 +573,29 @@ impl GlimtApp {
     /// Presses what a smoke test asks for, once the window has settled.
     fn smoke_input(&mut self, ctx: &egui::Context) {
         const SETTLED: u64 = 40;
+        let menu = self.opts.smoke_menu.is_some();
+        if self.rehearsed || !(menu || self.opts.smoke_drop.is_some()) {
+            return;
+        }
+        // A slow computer does not get that far in time.
+        let half = self.opts.smoke_duration.map(|limit| limit / 2);
+        let late = half.is_some_and(|half| self.opts.started.elapsed() >= half);
+        if self.frames < SETTLED && !late {
+            ctx.request_repaint();
+            return;
+        }
+        self.rehearsed = true;
         #[cfg(target_os = "macos")]
-        if self.frames == SETTLED {
+        {
             if let Some(file) = &self.opts.smoke_drop {
                 if let Err(e) = crate::macos_open::rehearse_drop(file) {
                     eprintln!("glimt: rehearsed drop: {e}");
                 }
             }
         }
-        if self.opts.smoke_drop.is_some() && self.frames < SETTLED {
-            ctx.request_repaint();
-        }
         let Some(what) = self.opts.smoke_menu.as_deref() else {
             return;
         };
-        if self.frames < SETTLED {
-            ctx.request_repaint();
-        }
-        if self.frames != SETTLED {
-            return;
-        }
         #[cfg(target_os = "macos")]
         if let Some(key) = what.strip_prefix("key:").and_then(|k| k.chars().next()) {
             crate::macos_open::press_key(key);
