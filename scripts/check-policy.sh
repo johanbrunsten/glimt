@@ -12,14 +12,30 @@ if [ "$(uname)" = Darwin ]; then
   id=io.github.johanbrunsten.glimt
   managed="/Library/Managed Preferences"
   dir=$work
+  # As a profile from a management server leaves them: for the computer and
+  # for the user.
   lock() {
-    sudo mkdir -p "$managed"
-    for name in $names; do sudo defaults write "$managed/$id" "$name" -bool false; done
-    sudo chmod 644 "$managed/$id.plist"
+    {
+      echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+      for name in $names; do echo "<key>$name</key><false/>"; done
+      echo '</dict></plist>'
+    } > "$work/policy.plist"
+    plutil -lint "$work/policy.plist"
+    for place in "$managed" "$managed/$USER"; do
+      sudo mkdir -p "$place"
+      sudo install -m 644 "$work/policy.plist" "$place/$id.plist"
+    done
     sudo killall cfprefsd || true
     sleep 2
+    # What the system itself says, in case Glimt does not see it.
+    osascript -l JavaScript -e 'ObjC.import("Foundation");
+      "the system: RecentFiles is forced = " +
+      $.NSUserDefaults.standardUserDefaults.objectIsForcedForKeyInDomain("RecentFiles", "'"$id"'")'
   }
-  unlock() { sudo rm -f "$managed/$id.plist"; sudo killall cfprefsd || true; }
+  unlock() {
+    sudo rm -f "$managed/$id.plist" "$managed/$USER/$id.plist"
+    sudo killall cfprefsd || true
+  }
 else
   key='HKLM\SOFTWARE\Policies\Glimt'
   dir=$(cygpath -w "$work")
