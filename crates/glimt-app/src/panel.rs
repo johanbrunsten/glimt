@@ -21,6 +21,7 @@ pub enum Panel {
 /// it within limits.
 pub const WIDTH: f32 = 250.0;
 const NARROWEST: f32 = 216.0;
+pub const HEADER: f32 = 34.0;
 const WIDEST: f32 = 420.0;
 
 /// A width that is allowed in a window of this width.
@@ -36,7 +37,7 @@ pub fn allowed_width(width: f32, window: f32) -> f32 {
 /// Shows the choice of panel. Returns the new one.
 pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
     let mut choice = None;
-    let size = vec2(ui.available_width(), 34.0);
+    let size = vec2(ui.available_width(), HEADER);
     let (row, _) = ui.allocate_exact_size(size, Sense::empty());
     let sunken = theme::sunken(ui.visuals());
     ui.painter().rect_filled(row, 9.0, sunken);

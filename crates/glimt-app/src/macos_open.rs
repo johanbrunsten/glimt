@@ -20,6 +20,7 @@
 //!
 //! All Objective-C code in Glimt lives in this module.
 
+use crate::app::TopRow;
 use crate::commands::{self, Command, Item, Status};
 use crate::drops::Incoming;
 use crate::strings::{self, mac};
@@ -430,12 +431,6 @@ unsafe extern "C-unwind" fn validate_item(
 
 /// Presses Cmd and a key as if on the keyboard (smoke tests).
 pub fn press_key(key: char) {
-    #[repr(C)]
-    struct Point(f64, f64);
-    // SAFETY: NSPoint is two doubles.
-    unsafe impl Encode for Point {
-        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
-    }
     let text = ns(&key.to_string());
     // SAFETY: on the main thread, standard selectors with correct signatures.
     unsafe {
@@ -450,6 +445,176 @@ pub fn press_key(key: char) {
             characters: &*text, charactersIgnoringModifiers: &*text,
             isARepeat: false, keyCode: 0u16];
         let _: () = msg_send![app, postEvent: event, atStart: false];
+    }
+}
+
+/// Clicks in the window by way of AppKit, so that whatever lies above the
+/// content gets the click first (smoke tests).
+pub fn click(x: f64, y: f64) {
+    let window = WINDOW.load(Ordering::Relaxed);
+    if window.is_null() {
+        return;
+    }
+    // SAFETY: on the main thread, with the window that is never released
+    // before the program ends; standard selectors with correct signatures.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let number: isize = msg_send![window, windowNumber];
+        let frame: Frame = msg_send![window, frame];
+        let at = Point(x, frame.1 .1 - y);
+        // NSEventTypeMouseMoved, LeftMouseDown, LeftMouseUp
+        for (kind, pressure) in [(5usize, 0.0f32), (1, 1.0), (2, 0.0)] {
+            let event: *mut AnyObject = msg_send![class!(NSEvent),
+                mouseEventWithType: kind, location: at, modifierFlags: 0usize,
+                timestamp: 0.0f64, windowNumber: number, context: std::ptr::null_mut::<AnyObject>(),
+                eventNumber: 0isize, clickCount: 1isize, pressure: pressure];
+            let _: () = msg_send![app, postEvent: event, atStart: false];
+        }
+    }
+}
+
+/// NSPoint and NSSize.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point(f64, f64);
+#[repr(C)]
+struct Size(f64, f64);
+/// NSRect.
+#[repr(C)]
+struct Frame(Point, Size);
+
+// SAFETY: these are what AppKit declares: two doubles, and a pair of them.
+unsafe impl Encode for Point {
+    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+// SAFETY: as above.
+unsafe impl Encode for Size {
+    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+// SAFETY: as above.
+unsafe impl Encode for Frame {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
+}
+
+/// The only window.
+static WINDOW: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+/// Between the window buttons and what comes after them.
+const AFTER_BUTTONS: f64 = 14.0;
+
+/// Makes the title bar of the window of `view` as high as the row with the
+/// tabs, which is drawn under it. On the main thread, once.
+pub fn install_top_row(view: std::ptr::NonNull<std::ffi::c_void>) {
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+    // SAFETY: on the main thread with a live NSView. Standard selectors with
+    // correct signatures; the added method has the type "B@:" of the one in
+    // NSView. The observers live as long as the program.
+    unsafe {
+        let view: *mut AnyObject = view.as_ptr().cast();
+        let window: *mut AnyObject = msg_send![view, window];
+        let Some(object) = view.as_ref().filter(|_| !window.is_null()) else {
+            return;
+        };
+        // Otherwise a tab that is dragged takes the window with it.
+        ffi::class_addMethod(
+            std::ptr::from_ref(object.class()).cast_mut(),
+            sel!(mouseDownCanMoveWindow),
+            std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> Bool, Imp>(no),
+            c"B@:".as_ptr(),
+        );
+        // An empty toolbar is the system's own way to a higher title bar:
+        // it puts the window buttons in the middle of it.
+        let toolbar: *mut AnyObject = msg_send![class!(NSToolbar), alloc];
+        let toolbar: *mut AnyObject = msg_send![toolbar, initWithIdentifier: &*ns("glimt")];
+        let Some(toolbar) = Retained::from_raw(toolbar) else {
+            return;
+        };
+        let _: () = msg_send![&*toolbar, setAllowsUserCustomization: false];
+        let frame: Frame = msg_send![window, frame];
+        let _: () = msg_send![window, setToolbar: &*toolbar];
+        // NSWindowToolbarStyleUnified, NSTitlebarSeparatorStyleNone
+        let _: () = msg_send![window, setToolbarStyle: 3isize];
+        let _: () = msg_send![window, setTitlebarSeparatorStyle: 1isize];
+        // The window keeps its size.
+        let _: () = msg_send![window, setFrame: frame, display: false];
+        // In full screen it would lie over the pages.
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        for (name, visible) in [
+            ("NSWindowWillEnterFullScreenNotification", false),
+            ("NSWindowWillExitFullScreenNotification", true),
+        ] {
+            let toolbar = toolbar.clone();
+            let block = RcBlock::new(move |_: *mut AnyObject| {
+                let _: () = msg_send![&*toolbar, setVisible: visible];
+            });
+            let observer: Retained<AnyObject> = msg_send![center,
+                addObserverForName: &*ns(name), object: window,
+                queue: std::ptr::null_mut::<AnyObject>(), usingBlock: &*block];
+            std::mem::forget(observer);
+        }
+        WINDOW.store(window, Ordering::Relaxed);
+    }
+}
+
+/// The row at the top of the window as it is now, or nothing without a
+/// window (tests).
+pub fn top_row() -> Option<TopRow> {
+    // In full screen there are no window buttons.
+    const WITHOUT: TopRow = TopRow {
+        over_panel: true,
+        ..TopRow::PLAIN
+    };
+    let window = WINDOW.load(Ordering::Relaxed);
+    if window.is_null() {
+        return None;
+    }
+    // SAFETY: as in `click`.
+    unsafe {
+        let mask: usize = msg_send![window, styleMask];
+        // NSWindowStyleMaskFullScreen; NSWindowZoomButton
+        if mask & (1 << 14) != 0 {
+            return Some(WITHOUT);
+        }
+        let button: *mut AnyObject = msg_send![window, standardWindowButton: 2usize];
+        if button.is_null() {
+            return Some(WITHOUT);
+        }
+        let bounds: Frame = msg_send![button, bounds];
+        let nowhere = std::ptr::null_mut::<AnyObject>();
+        let Frame(at, size): Frame = msg_send![button, convertRect: bounds, toView: nowhere];
+        let whole: Frame = msg_send![window, frame];
+        // The buttons are in the middle of the row.
+        let height = 2.0 * (whole.1 .1 - at.1 - size.1 / 2.0);
+        Some(TopRow {
+            height: (height as f32).clamp(40.0, 72.0),
+            buttons: Some((at.0 + size.0 + AFTER_BUTTONS) as f32),
+            over_panel: true,
+        })
+    }
+}
+
+/// Does what the user has chosen for a double click on a title bar.
+pub fn title_double_clicked() {
+    let window = WINDOW.load(Ordering::Relaxed);
+    if window.is_null() {
+        return;
+    }
+    // SAFETY: as in `click`.
+    unsafe {
+        let settings: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let choice: Option<Retained<NSString>> =
+            msg_send![settings, stringForKey: &*ns("AppleActionOnDoubleClick")];
+        let sender = std::ptr::null_mut::<AnyObject>();
+        match choice.map(|c| c.to_string()).as_deref() {
+            Some("None") => {}
+            Some("Minimize") => {
+                let _: () = msg_send![window, performMiniaturize: sender];
+            }
+            _ => {
+                let _: () = msg_send![window, performZoom: sender];
+            }
+        }
     }
 }
 

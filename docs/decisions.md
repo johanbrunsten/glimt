@@ -496,3 +496,17 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Avvaktar:** flikar i titelraden, som kräver en egen titelrad.
 
 **Kontroll:** CI sparar bilder av menyerna från Windows (`pictures-windows`), eftersom Segoe UI bara finns där.
+
+## D-032 Flikarna i titelraden på macOS (2026-12-23)
+
+**Underlag:** användaren tyckte att två rader ovanför dokumentet såg konstigt ut på macOS och godkände en skiss. På Windows räckte det att det rundade hörnet togs bort. Regeln om ingen egen titelrad gäller därför bara Windows nu.
+
+- **Titelraden är systemets, men genomskinlig**, och innehållet går upp under den (`fullSizeContentView`). Fönsterknapparna, skuggan och menyn Fönster är oförändrade. Filnamnet visas inte längre i mitten; det står på fliken och finns kvar i menyn Fönster och Mission Control.
+- **En tom `NSToolbar` gör titelraden högre**, så att systemet självt lägger knapparna mitt i raden. Att flytta knapparna för hand hade krävt att de flyttades tillbaka vid varje storleksändring. I helskärm göms verktygsraden, annars täcker den sidorna.
+- **Höjden och var knapparna slutar läses från systemet** varje bildruta (`macos_open::top_row`), eftersom de skiljer sig mellan versioner av macOS.
+- **Fönstret flyttas med den tomma delen av raden**, även under en dialog. Minst 56 punkter lämnas alltid fria bredvid flikarna. Dubbelklick följer systemets inställning. winits vy svarar nu nej på `mouseDownCanMoveWindow`, annars följer fönstret med när en flik dras.
+- **Knappen för sidopanelen ligger ovanför panelen**, i dess högra kant, och bredvid fönsterknapparna när panelen är stängd, som i Förhandsvisning (användarens val efter prov). Den är därför inte markerad när panelen är öppen. Valet mellan Sidor, Innehåll och Sök ligger överst i panelen, under raden. På Windows ligger knappen kvar bland flikarna.
+- **Bladet från D-028 har inget rundat hörn och inget mellanrum ovanför** på någon plattform.
+- **På Windows har titelraden, raden med flikar och sidopanelen samma färg**, och dokumentet börjar under en tunn linje, som i Windows 11:s egna program. Med en vit rad under den grå titelraden såg övergången avhuggen ut (användarens synpunkt). Färgen sätts med winits `set_title_background_color`, som bara Windows 11 stöder; Windows 10 behåller sin egen titelrad.
+
+**Kontroll:** `GLIMT_SMOKE_MENU=mouse:X,Y` klickar genom AppKit, i CI på knappen för sidopanelen. Att dra fönstret med musen måste provas för hand.

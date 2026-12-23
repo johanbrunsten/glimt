@@ -71,9 +71,12 @@ mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
 dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
 GLIMT_SMOKE_PANEL=pages|outline|help visar sidopanelen eller hjälpen, och
 GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
-GLIMT_SMOKE_MENU=more|look öppnar en meny som på Windows, även på macOS, och
+GLIMT_SMOKE_MENU=more|look öppnar en meny som på Windows, även på macOS
+(då visas även översta raden som på Windows), och
 GLIMT_SMOKE_MENU=key:b trycker Cmd+B genom systemets menyrad (macOS), och
-GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, som det ser ut på Windows.
+GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, som det ser ut på Windows, och
+GLIMT_SMOKE_MENU=mouse:X,Y klickar genom AppKit (macOS). Med fullscreen
+fyller fönstret skärmen.
 GLIMT_SMOKE_DROP=FIL släpper filen på fönstret så som ett mejlprogram gör
 (macOS).
 GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
@@ -249,6 +252,10 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         .with_title(strings::APP_NAME)
         .with_inner_size([1100.0, 800.0])
         .with_min_inner_size([640.0, 360.0])
+        // macOS: the tabs are in the title bar (macos_open::install_top_row).
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false)
         // Windows: our own takes attachments too (windows_drop.rs).
         .with_drag_and_drop(cfg!(not(windows)));
     let mut centered = true;
@@ -313,7 +320,10 @@ fn take_drops(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
         #[cfg(windows)]
         RawWindowHandle::Win32(window) => windows_drop::install(window.hwnd.get()),
         #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(window) => macos_open::install_drops(window.ns_view),
+        RawWindowHandle::AppKit(window) => {
+            macos_open::install_top_row(window.ns_view);
+            macos_open::install_drops(window.ns_view)
+        }
         _ => Err("unknown kind of window".into()),
     }
 }

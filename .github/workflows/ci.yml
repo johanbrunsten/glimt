@@ -192,6 +192,35 @@ jobs:
           cat menu.txt
           test "$(grep -c '^menu=Panel' menu.txt)" = 1
 
+      # The tabs are in the title bar, which must let clicks through.
+      - name: Click in the title bar
+        if: runner.os == 'macOS'
+        run: |
+          GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_MENU=mouse:102,26 perl -e 'alarm shift; exec @ARGV' 120 \
+            "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > title.txt 2>&1 || { cat title.txt; exit 1; }
+          cat title.txt
+          grep -q '^panel=Some(Pages) top=TopRow { height: .* buttons: Some' title.txt
+
+      # Without the window buttons, and with nothing over the pages.
+      - name: Full screen
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p pictures
+          GLIMT_SMOKE_SECONDS=10 GLIMT_SMOKE_MENU=fullscreen GLIMT_SMOKE_PANEL=pages \
+            GLIMT_SMOKE_SCREENSHOT=pictures/fullscreen.bmp perl -e 'alarm shift; exec @ARGV' 120 \
+            "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > full.txt 2>&1 & pid=$!
+          sleep 8
+          screencapture -x pictures/screen.png || true
+          wait $pid || { cat full.txt; exit 1; }
+          cat full.txt
+          grep -q '^panel=Some(Pages) top=TopRow { height: 48.0, buttons: None, ' full.txt
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS' && !cancelled()
+        with:
+          name: pictures-macos
+          path: pictures
+
       # All but the mouse and AppKit's own receiver is real.
       - name: Drop an attachment
         if: runner.os == 'macOS'
@@ -225,6 +254,16 @@ jobs:
           picture more-dark dark more $D
           picture look-light light look $D
           picture start light more
+          GLIMT_SMOKE_PANEL=pages picture panel light more $D
+          # The screen, to see the title bar of the system as well.
+          for look in light dark; do
+            mkdir -p "conf-$look"
+            printf 'glimt 1\ntheme %s\nwindow normal 900 600 40 40\n' $look > "conf-$look/glimt.conf"
+            GLIMT_CONFIG_DIR="conf-$look" GLIMT_SMOKE_SECONDS=10 GLIMT_SMOKE_PANEL=pages "$B" $D > screen.txt 2>&1 & pid=$!
+            sleep 7
+            powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \$s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \$b = New-Object System.Drawing.Bitmap \$s.Width, \$s.Height; [System.Drawing.Graphics]::FromImage(\$b).CopyFromScreen(\$s.Location, [System.Drawing.Point]::Empty, \$s.Size); \$b.Save('$(cygpath -w "$PWD")\pictures\screen-$look.png')" || echo "::warning::no picture of the screen"
+            wait $pid || { cat screen.txt; exit 1; }
+          done
           exit $failed
 
       - uses: actions/upload-artifact@v7

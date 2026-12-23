@@ -152,7 +152,7 @@ impl Icon {
 /// A square button with only an icon. `name` is for screen readers.
 pub fn button(ui: &mut egui::Ui, icon: Icon, name: &str, chosen: bool, enabled: bool) -> Response {
     let sense = if enabled {
-        Sense::click()
+        Sense::click_and_drag()
     } else {
         Sense::hover()
     };
