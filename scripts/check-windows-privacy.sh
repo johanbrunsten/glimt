@@ -30,13 +30,23 @@ MSYS_NO_PATHCONV=1 reg add "$wer" /v DontShowUI /t REG_DWORD /d 1 /f > /dev/null
 reports() {
   powershell -NoProfile -Command "@(Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Windows Error Reporting','Application Error'} -ErrorAction SilentlyContinue | Where-Object { \$_.Message -match 'glimt' }).Count" | tr -d '\r'
 }
+py=$(command -v python3 || command -v python)
 for kind in bare fault abort; do
   before=$(reports)
-  GLIMT_SMOKE_CRASH=$kind "$B" --version > /dev/null 2>&1 && bad "$kind: did not crash"
+  # Git Bash turns error reports off for all it starts, and that is inherited.
+  # The flag is CREATE_DEFAULT_ERROR_MODE: as when started by a user.
+  GLIMT_SMOKE_CRASH=$kind "$py" -c '
+import subprocess, sys
+code = subprocess.run([sys.argv[1], "--version"], creationflags=0x04000000, timeout=60).returncode
+print(f"exit code {code & 0xffffffff:#x}")
+sys.exit(code == 0)' "$(cygpath -w "$B")" || bad "$kind: did not crash"
   sleep 10
   declare "$kind=$(($(reports) - before))"
   echo "crash $kind: ${!kind} reports"
 done
+if [ "$bare" = 0 ]; then
+  powershell -NoProfile -Command "Get-Service WerSvc | Out-String; Get-WinEvent -LogName Application -MaxEvents 8 | Format-List TimeCreated, ProviderName, Message | Out-String"
+fi
 # Without protection there must be one, or this shows nothing.
 [ "$bare" -gt 0 ] || bad "Windows made no report without protection either"
 [ "$fault" = 0 ] || bad "Windows made a report of a crash"
