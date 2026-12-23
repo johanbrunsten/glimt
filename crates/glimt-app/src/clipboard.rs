@@ -27,6 +27,24 @@ impl System for arboard::Clipboard {
         }
     }
 
+    /// Stays on this computer: the system does not pass it on to the user's
+    /// other devices (D-033).
+    #[cfg(windows)]
+    fn set_text(&mut self, text: String) -> Result<(), String> {
+        use arboard::SetExtWindows;
+        self.set().exclude_from_cloud().text(text).map_err(|e| {
+            // It may be there, but without the mark.
+            let _ = self.clear();
+            e.to_string()
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_text(&mut self, text: String) -> Result<(), String> {
+        crate::macos_open::copy_here(&text)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn set_text(&mut self, text: String) -> Result<(), String> {
         arboard::Clipboard::set_text(self, text).map_err(|e| e.to_string())
     }

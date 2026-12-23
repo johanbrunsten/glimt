@@ -25,4 +25,9 @@ cat "$out"
 grep -q "^pasted=Från ett annat program" "$out" || { echo "::error::pasting failed"; exit 1; }
 got=$(get)
 [ "$got" = "Från Glimt: åäö €" ] || { echo "::error::copying failed, found: $got"; exit 1; }
+if [ "$(uname)" != Darwin ]; then
+  # Stays on this computer (D-033). Cannot be seen from outside on macOS.
+  mark=$(pwsh -NoProfile -STA -Command 'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats()' | tr -d '\r')
+  grep -qx CanUploadToCloudClipboard <<< "$mark" || { echo "::error::the text may be shared with other devices: $mark"; exit 1; }
+fi
 echo "clipboard ok"

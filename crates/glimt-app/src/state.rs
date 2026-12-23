@@ -1,5 +1,9 @@
-//! What Glimt remembers between runs, in one small text file (decision
-//! D-019). Nothing else is written to disk.
+//! What Glimt remembers between runs, in a small text file (decision D-019).
+//! Nothing else is written to disk.
+//!
+//! On Windows there are two (D-033): choices in the folder that some
+//! workplaces copy to a server, and what tells which documents have been
+//! read in the one that stays on the computer.
 //!
 //! One setting per line, name first. Lines that make no sense are skipped, so
 //! a damaged file costs at most what was damaged.
@@ -29,6 +33,8 @@ pub const MAX_RECENT: usize = 8;
 /// A larger file is not ours.
 const MAX_BYTES: u64 = 1024 * 1024;
 const FILE_NAME: &str = "glimt.conf";
+const HISTORY_NAME: &str = "history.conf";
+const HEADER: &str = "glimt 1\n";
 /// Changes are written at most this often.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// The longest that writing may delay the end of the program.
@@ -179,20 +185,30 @@ impl State {
         state
     }
 
+    /// Everything, for one file.
     fn format(&self) -> String {
-        let mut out = String::from("glimt 1\n");
+        let mut out = String::from(HEADER);
         // Writing to a string cannot fail.
-        let _ = self.write(&mut out);
+        let _ = self.write_choices(&mut out);
+        let _ = self.write_history(&mut out);
         out
     }
 
-    fn write(&self, out: &mut String) -> std::fmt::Result {
+    /// Choices, which say nothing about documents.
+    fn write_choices(&self, out: &mut String) -> std::fmt::Result {
         if let Some(name) = name(&THEMES, &self.theme) {
             writeln!(out, "theme {name}")?;
         }
         if let Some(name) = self.pages.and_then(|p| name(&MODES, &p)) {
             writeln!(out, "pages {name}")?;
         }
+        if !self.show_recent {
+            writeln!(out, "recent-list off")?;
+        }
+        Ok(())
+    }
+
+    fn write_history(&self, out: &mut String) -> std::fmt::Result {
         if let Some(name) = self.panel.and_then(|p| name(&PANELS, &p)) {
             writeln!(out, "panel {name}")?;
         }
@@ -213,9 +229,6 @@ impl State {
         writeln!(out, "active {}", self.active)?;
         for tab in &self.tabs {
             writeln!(out, "tab {}", escape(tab))?;
-        }
-        if !self.show_recent {
-            writeln!(out, "recent-list off")?;
         }
         for path in &self.recent {
             writeln!(out, "recent {}", escape(path))?;
@@ -372,34 +385,106 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Where the file is. `GLIMT_CONFIG_DIR` comes first, for tests.
-fn directory() -> Option<PathBuf> {
+/// Where things are kept.
+#[derive(Debug, Clone)]
+struct Files {
+    choices: PathBuf,
+    /// `None` if everything is in the first.
+    history: Option<PathBuf>,
+}
+
+impl Files {
+    fn one(dir: &Path) -> Self {
+        Self {
+            choices: dir.join(FILE_NAME),
+            history: None,
+        }
+    }
+
+    fn two(choices: &Path, history: &Path) -> Self {
+        Self {
+            choices: choices.join(FILE_NAME),
+            history: Some(history.join(HISTORY_NAME)),
+        }
+    }
+
+    fn read(&self) -> State {
+        let first = State::parse(&read(&self.choices).unwrap_or_default());
+        let Some(text) = self.history.as_deref().and_then(read) else {
+            // The first may be from before there were two.
+            return first;
+        };
+        let mut state = State::parse(&text);
+        state.theme = first.theme;
+        state.pages = first.pages;
+        state.show_recent = first.show_recent;
+        // From a Glimt older than the two files, run after this one.
+        state.files.extend(first.files);
+        state.recent.extend(first.recent);
+        state.tidy();
+        state
+    }
+
+    /// Whether documents are mentioned where only choices should be.
+    fn misplaced(&self) -> bool {
+        self.history.is_some()
+            && read(&self.choices).is_some_and(|text| {
+                let choices = ["theme", "pages", "recent-list"];
+                text.lines()
+                    .skip(1)
+                    .any(|l| !choices.contains(&l.split(' ').next().unwrap_or("")))
+            })
+    }
+
+    fn write(&self, state: &State) -> Result<(), String> {
+        let put = |path: &Path, text: &str| {
+            write(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))
+        };
+        let Some(history) = &self.history else {
+            return put(&self.choices, &state.format());
+        };
+        // Writing to strings cannot fail.
+        let (mut first, mut second) = (String::from(HEADER), String::from(HEADER));
+        let _ = state.write_choices(&mut first);
+        let _ = state.write_history(&mut second);
+        // This one before the other loses what it may still have of it.
+        put(history, &second)?;
+        if read(&self.choices).as_deref() == Some(&first) {
+            return Ok(());
+        }
+        put(&self.choices, &first)
+    }
+}
+
+/// `GLIMT_CONFIG_DIR` comes first, for tests.
+fn places() -> Option<Files> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
     if let Some(dir) = var("GLIMT_CONFIG_DIR") {
-        return Some(dir.into());
+        return Some(Files::one(Path::new(&dir)));
     }
     if cfg!(windows) {
-        return Some(PathBuf::from(var("APPDATA")?).join("Glimt"));
+        let folder = |name| Some(PathBuf::from(var(name)?).join("Glimt"));
+        return Some(Files::two(&folder("APPDATA")?, &folder("LOCALAPPDATA")?));
     }
     let home = PathBuf::from(var("HOME")?);
-    Some(if cfg!(target_os = "macos") {
+    Some(Files::one(&if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Glimt")
     } else {
         home.join(".config/glimt")
-    })
+    }))
 }
 
-fn read(path: &Path) -> State {
+fn read(path: &Path) -> Option<String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
     let result = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES).read_to_end(&mut bytes));
     match result {
-        Ok(_) => State::parse(&String::from_utf8_lossy(&bytes)),
+        Ok(_) => Some(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("glimt: could not read {}: {e}", path.display());
             }
-            State::default()
+            None
         }
     }
 }
@@ -409,7 +494,7 @@ fn read(path: &Path) -> State {
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{FILE_NAME}.{}.tmp", std::process::id()));
+    let temporary = path.with_extension(format!("conf.{}.tmp", std::process::id()));
     let result = std::fs::File::create(&temporary)
         .and_then(|mut f| {
             f.write_all(text.as_bytes())?;
@@ -422,15 +507,14 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
-fn writer(path: &Path, own: bool, states: &Receiver<State>) {
+fn writer(files: &Files, own: bool, states: &Receiver<State>) {
     while let Ok(mut state) = states.recv() {
         // Only the latest matters.
         while let Ok(newer) = states.try_recv() {
             state = newer;
         }
-        let text = state.merged(read(path), own).format();
-        if let Err(e) = write(path, &text) {
-            eprintln!("glimt: could not write {}: {e}", path.display());
+        if let Err(e) = files.write(&state.merged(files.read(), own)) {
+            eprintln!("glimt: {e}");
         }
     }
 }
@@ -457,8 +541,8 @@ impl Store {
 
     /// Reads the user's file.
     pub fn open() -> Self {
-        match directory() {
-            Some(dir) => Self::open_in(&dir, crate::external::first_instance()),
+        match places() {
+            Some(files) => Self::open_files(files, crate::external::first_instance()),
             None => {
                 eprintln!("glimt: no place for settings");
                 Self::off()
@@ -466,11 +550,16 @@ impl Store {
         }
     }
 
+    #[cfg(test)]
+    pub fn open_in(dir: &Path, own: bool) -> Self {
+        Self::open_files(Files::one(dir), own)
+    }
+
     /// `own` is whether this is the only Glimt running, or else the first.
     /// Others do not take over its tabs.
-    pub fn open_in(dir: &Path, own: bool) -> Self {
-        let path = dir.join(FILE_NAME);
-        let mut state = read(&path);
+    fn open_files(files: Files, own: bool) -> Self {
+        let mut state = files.read();
+        let misplaced = files.misplaced();
         if !own {
             state.tabs.clear();
             state.restoring = false;
@@ -479,11 +568,15 @@ impl Store {
         let (finished, done) = channel::<()>();
         let thread = std::thread::Builder::new().name("glimt-state".into());
         let spawned = thread.spawn(move || {
-            writer(&path, own, &receive);
+            writer(&files, own, &receive);
             drop(finished);
         });
         if let Err(e) = &spawned {
             eprintln!("glimt: settings will not be saved: {e}");
+        }
+        if misplaced {
+            // Moved at once, not when something happens to change.
+            let _ = send.send(state.clone());
         }
         Self {
             saved: state.clone(),
@@ -596,6 +689,10 @@ mod tests {
         }
     }
 
+    fn stored(dir: &Dir) -> State {
+        Files::one(&dir.0).read()
+    }
+
     const STAMP: FileStamp = FileStamp {
         size: 105_394_060,
         modified: 1_766_170_000_123,
@@ -698,9 +795,55 @@ mod tests {
             active: 0,
             ..full()
         };
-        assert_eq!(read(&dir.file()), expected);
+        assert_eq!(stored(&dir), expected);
         let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().collect();
         assert_eq!(names.len(), 1, "no temporary file left: {names:?}");
+    }
+
+    #[test]
+    fn documents_are_not_mentioned_among_the_choices() {
+        let (roaming, local) = (Dir::new("roaming"), Dir::new("local"));
+        let files = Files::two(&roaming.0, &local.0);
+        let history = local.0.join(HISTORY_NAME);
+        let choices = || std::fs::read_to_string(roaming.file()).unwrap();
+        // As left by a Glimt with one file.
+        std::fs::create_dir_all(&roaming.0).unwrap();
+        std::fs::write(roaming.file(), full().format()).unwrap();
+
+        // Moved by starting Glimt, though nothing is changed.
+        let mut store = Store::open_files(files.clone(), true);
+        assert_eq!(store.state, full());
+        store.finish();
+        assert_eq!(choices(), "glimt 1\ntheme dark\npages sepia\n");
+        assert!(!files.misplaced());
+        assert_eq!(files.read(), full());
+
+        // The older one is used again, and then this one.
+        let mut older = State::default();
+        older.recent.push("/older.pdf".into());
+        older.files.push(entry("/older.pdf", 99));
+        std::fs::write(roaming.file(), older.format()).unwrap();
+        let mut store = Store::open_files(files.clone(), true);
+        assert_eq!(store.state.tabs, full().tabs);
+        assert_eq!(store.state.files.len(), 3);
+        store.show_recent(false);
+        store.finish();
+        assert_eq!(choices(), "glimt 1\ntheme system\nrecent-list off\n");
+        let text = std::fs::read_to_string(&history).unwrap();
+        assert!(!text.contains("recent"), "{text}");
+        assert!(files.read().recent.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_lost_when_the_history_cannot_be_written() {
+        let (roaming, blocked) = (Dir::new("kept"), Dir::new("blocked"));
+        std::fs::create_dir_all(&roaming.0).unwrap();
+        std::fs::write(roaming.file(), full().format()).unwrap();
+        std::fs::write(&blocked.0, "a file, not a folder").unwrap();
+        let mut store = Store::open_files(Files::two(&roaming.0, &blocked.0), true);
+        store.finish();
+        let _ = std::fs::remove_file(&blocked.0);
+        assert_eq!(stored(&roaming), full());
     }
 
     #[test]
@@ -712,7 +855,7 @@ mod tests {
         assert_eq!(store.state, State::default());
         store.state.theme = ThemePreference::Light;
         store.finish();
-        assert_eq!(read(&dir.file()).theme, ThemePreference::Light);
+        assert_eq!(stored(&dir).theme, ThemePreference::Light);
 
         // A place that cannot be written to is no reason to stop.
         let mut store = Store::open_in(&dir.file().join("under-a-file"), true);
@@ -733,12 +876,12 @@ mod tests {
         second.state.theme = ThemePreference::Light;
         second.remember("/second.pdf", STAMP, place(3));
         second.finish();
-        let disk = read(&dir.file());
+        let disk = stored(&dir);
         assert_eq!((disk.tabs, disk.theme), (full().tabs, full().theme));
 
         first.remember("/first.pdf", STAMP, place(4));
         first.finish();
-        let paths: Vec<_> = read(&dir.file()).files.into_iter().map(|f| f.key).collect();
+        let paths: Vec<_> = stored(&dir).files.into_iter().map(|f| f.key).collect();
         for path in ["/first.pdf", "/second.pdf", "/b.pdf"] {
             assert!(paths.contains(&file_key(path)), "{path}");
         }

@@ -510,3 +510,14 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **På Windows har titelraden, raden med flikar och sidopanelen samma färg**, och dokumentet börjar under en tunn linje, som i Windows 11:s egna program. Med en vit rad under den grå titelraden såg övergången avhuggen ut (användarens synpunkt). Färgen sätts med winits `set_title_background_color`, som bara Windows 11 stöder; Windows 10 behåller sin egen titelrad.
 
 **Kontroll:** `GLIMT_SMOKE_MENU=mouse:X,Y` klickar genom AppKit, i CI på knappen för sidopanelen. Att dra fönstret med musen måste provas för hand.
+
+## D-033 Inget lämnar datorn i bakgrunden (2026-12-23)
+
+**Underlag:** användaren arbetar med känsliga dokument. Glimt får inte göra något i bakgrunden som man inte känner till. Att kopiera, och senare skriva ut, ska fungera, men bara när användaren gör det. Beskrivs för användare i [`integritet.md`](integritet.md).
+
+- **macOS nekar processen nätet.** `privacy::protect` anropar `sandbox_init_with_parameters` med en egen profil först i `main`. Filer, länkar, dialoger och Metal påverkas inte. Den fullständiga sandlådan (App Sandbox) valdes bort: den kräver sparade tillstånd för varje fil som ska öppnas igen, och de är knutna till signaturen, som är ny för varje ad hoc-signerad version. Apples namngivna profil `no-network` avslutar processen på macOS 27.2 (provat). Funktionen saknas i Apples publika headerfiler, så ett misslyckande skrivs ut men stoppar inte starten. **Utskrift** kommer att behöva ett undantag för `cupsd`.
+- **Windows** har ingen motsvarighet som en process kan slå på för sig själv. Brandväggsregel beskrivs på integritetssidan.
+- **Kopierad text stannar på datorn:** `CanUploadToCloudClipboard` = 0 på Windows, `NSPasteboardContentsCurrentHostOnly` på macOS. Ett val för att tillåta delning kommer med inställningsfönstret.
+- **Två filer på Windows:** val i `%APPDATA%`, allt om dokument i `%LOCALAPPDATA%` (`state::Files`). Historiken skrivs före valen, så att inget förloras om det första misslyckas. Flytten sker vid start, även om inget ändras. På macOS räcker en fil.
+- **Kraschrapporter på Windows:** ett eget filter avslutar processen före Windows Error Reporting. `abort` och skadad heap går förbi filtret; för dem gäller `WerSetFlags(NOHEAP)`, men stackminne kan finnas med. `WerAddExcludedApplication` hade stoppat alla, men skriver i registret, vilket Glimt inte gör. `SetErrorMode` valdes bort eftersom webbläsaren som startas skulle ärva den.
+- **Kontroll:** `scripts/check-no-network.sh` söker nätverksbibliotek och funktioner i programmet, frågar systemet om spärren och letar anslutningar under körning. `scripts/check-windows-privacy.sh` provar flytten och krascher (`GLIMT_SMOKE_CRASH`). Att text inte når en iPhone måste provas för hand.

@@ -19,6 +19,8 @@ struct Palette {
     raised_choice: Color32,
     /// The active tab.
     tab: Color32,
+    /// Around the other tabs: faint, but it shows that they are tabs.
+    tab_edge: Color32,
     field: Color32,
     /// Dialogs, menus and the controls that float over pages.
     raised: Color32,
@@ -51,6 +53,7 @@ const LIGHT: Palette = Palette {
     sunken: rgb(0xE2E0DB),
     raised_choice: rgb(0xFFFFFF),
     tab: rgb(0xFBE6C2),
+    tab_edge: rgb(0xCFCBC3),
     field: rgb(0xFFFFFF),
     raised: rgb(0xFFFFFF),
     text: rgb(0x2E3136),
@@ -72,6 +75,7 @@ const DARK: Palette = Palette {
     sunken: rgb(0x17181B),
     raised_choice: rgb(0x43474F),
     tab: rgb(0x43474F),
+    tab_edge: rgb(0x4A4F58),
     field: rgb(0x17181B),
     raised: rgb(0x26292E),
     text: rgb(0xE4E6E9),
@@ -145,7 +149,16 @@ macro_rules! colours {
     )*};
 }
 
-colours!(side, surface, canvas, sunken, raised_choice, tab, raised);
+colours!(
+    side,
+    surface,
+    canvas,
+    sunken,
+    raised_choice,
+    tab,
+    tab_edge,
+    raised
+);
 
 pub fn install(ctx: &Context) {
     for theme in [Theme::Light, Theme::Dark] {

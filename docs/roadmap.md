@@ -17,7 +17,7 @@ En funktion som inte klarar punkt 1 byggs inte.
 - **Organisationen bestämmer över valet.** Har den stängt av delningen i Windows (`AllowCrossDeviceClipboard`) eller låst den för Glimt går den inte att slå på, och fönstret säger varför. Glimts egna låsningar läses från `HKLM\SOFTWARE\Policies\Glimt` på Windows och från hanterade inställningar (MDM) på macOS. En låsning kan bara göra Glimt striktare. Går den inte att läsa är delningen avstängd.
 - **Två filer på Windows:** val som tema och språk i `AppData\Roaming`; senaste filer, öppna flikar, läsposition och fönstrets plats i `AppData\Local`. Den gamla filen flyttas över och tas bort.
 - **Kraschrapporter på Windows:** be systemet att inte ta med eller skicka programmets minne.
-- **macOS:** prova Apples sandlåda utan rätt till nätet. Den får inte hindra att flikar öppnas igen.
+- **macOS:** systemet nekar Glimt nätet, utan att det hindrar att flikar öppnas igen.
 - **CI** stoppar en version som innehåller nätverksfunktioner.
 - **En sida om integritet:** allt Glimt sparar, var det ligger, hur det raderas och hur `glimt.exe` spärras i Windows brandvägg.
 

@@ -20,6 +20,7 @@ mod look;
 mod macos_open;
 mod measure;
 mod panel;
+mod privacy;
 mod search;
 mod selection;
 mod state;
@@ -142,6 +143,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
 const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 fn main() {
+    privacy::protect();
     let code = run();
     // Not by returning: that tears down the C runtime under threads that are
     // still closing a document, which crashes on Windows (D-017).

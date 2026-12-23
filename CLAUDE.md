@@ -26,8 +26,8 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Prestanda och stabilitet först. UI-tråden blockeras aldrig; tungt arbete körs i bakgrundstrådar.
 - Läs aldrig hela dokumentet i förväg. MuPDF:s filström är standard; memory-mapping bara om mätning motiverar det.
 - Inga `unwrap`/`expect` i filhanteringsvägen (clippy-varning, `-D warnings` i CI). Sidjobb körs i `catch_unwind`; `panic = "unwind"` i release.
-- Inga nätverksanrop. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
-- Skriv inget till disk utom config-filen (`glimt-app/src/state.rs`, D-019). eframes persistens är avstängd. Mät- och smoke-lägen rör aldrig användarens fil; använd `GLIMT_CONFIG_DIR` för att testa sparning.
+- Inga nätverksanrop, och inget får lämna datorn i bakgrunden (D-033, `docs/integritet.md`). `privacy::protect` körs först i `main`; `scripts/check-no-network.sh` stoppar nätverkskod. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
+- Skriv inget till disk utom config-filen (`glimt-app/src/state.rs`, D-019), som på Windows är två: val i `%APPDATA%`, allt som nämner dokument i `%LOCALAPPDATA%` (D-033). eframes persistens är avstängd. Mät- och smoke-lägen rör aldrig användarens fil; använd `GLIMT_CONFIG_DIR` för att testa sparning.
 - Undantag (D-029, godkänt av användaren): på macOS skriver mejlprogrammet en släppt bilaga i en privat tillfällig mapp, som raderas så snart filen är läst. På Windows läses bilagor direkt till minnet.
 - Fråga innan ett beroende av betydelse läggs till (storlek, licens, byggkomplexitet). Kör `cargo deny check`.
 - Varje större val loggas i `docs/decisions.md`.
