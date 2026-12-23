@@ -560,6 +560,11 @@ pub fn install_top_row(view: std::ptr::NonNull<std::ffi::c_void>) {
 /// The row at the top of the window as it is now, or nothing without a
 /// window (tests).
 pub fn top_row() -> Option<TopRow> {
+    // In full screen there are no window buttons.
+    const WITHOUT: TopRow = TopRow {
+        over_panel: true,
+        ..TopRow::PLAIN
+    };
     let window = WINDOW.load(Ordering::Relaxed);
     if window.is_null() {
         return None;
@@ -569,11 +574,11 @@ pub fn top_row() -> Option<TopRow> {
         let mask: usize = msg_send![window, styleMask];
         // NSWindowStyleMaskFullScreen; NSWindowZoomButton
         if mask & (1 << 14) != 0 {
-            return Some(TopRow::PLAIN);
+            return Some(WITHOUT);
         }
         let button: *mut AnyObject = msg_send![window, standardWindowButton: 2usize];
         if button.is_null() {
-            return Some(TopRow::PLAIN);
+            return Some(WITHOUT);
         }
         let bounds: Frame = msg_send![button, bounds];
         let nowhere = std::ptr::null_mut::<AnyObject>();
@@ -584,6 +589,7 @@ pub fn top_row() -> Option<TopRow> {
         Some(TopRow {
             height: (height as f32).clamp(40.0, 72.0),
             buttons: Some((at.0 + size.0 + AFTER_BUTTONS) as f32),
+            over_panel: true,
         })
     }
 }

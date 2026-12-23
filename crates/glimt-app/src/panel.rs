@@ -22,70 +22,48 @@ pub enum Panel {
 pub const WIDTH: f32 = 250.0;
 const NARROWEST: f32 = 216.0;
 pub const HEADER: f32 = 34.0;
-/// What the header needs beside the window buttons.
-const TIGHT: f32 = 158.0;
 const WIDEST: f32 = 420.0;
 
 /// A width that is allowed in a window of this width.
-pub fn allowed_width(width: f32, window: f32, narrowest: f32) -> f32 {
-    let most = WIDEST.min(window / 2.0).max(narrowest);
-    let width = if width.is_finite() { width } else { WIDTH };
-    width.clamp(narrowest, most)
+pub fn allowed_width(width: f32, window: f32) -> f32 {
+    let most = WIDEST.min(window / 2.0).max(NARROWEST);
+    if width.is_finite() {
+        width.clamp(NARROWEST, most)
+    } else {
+        WIDTH
+    }
 }
 
-/// The least width, with the window buttons in the panel or not.
-pub fn narrowest(buttons: Option<f32>) -> f32 {
-    buttons.map_or(NARROWEST, |end| (end + TIGHT + 12.0).max(NARROWEST))
-}
-
-/// Shows the choice of panel, after the window buttons if they end at
-/// `buttons`. Returns the new one.
-pub fn header(ui: &mut egui::Ui, shown: Panel, buttons: Option<f32>) -> Option<Panel> {
+/// Shows the choice of panel. Returns the new one.
+pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
     let mut choice = None;
     let size = vec2(ui.available_width(), HEADER);
-    let (mut row, _) = ui.allocate_exact_size(size, Sense::empty());
-    row.min.x += buttons.unwrap_or(0.0);
+    let (row, _) = ui.allocate_exact_size(size, Sense::empty());
     let sunken = theme::sunken(ui.visuals());
     ui.painter().rect_filled(row, 9.0, sunken);
     let inner = row.shrink(3.0);
+    let width = inner.width() / 3.0;
     let panels = [
         (Panel::Pages, strings::PANEL_PAGES),
         (Panel::Outline, strings::PANEL_OUTLINE),
         (Panel::Search, strings::SEARCH),
     ];
-    let font = FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into()));
-    let mut widths = [inner.width() / 3.0; 3];
-    if buttons.is_some() {
-        // Less room: as much around each name, not as much for each.
-        let names = panels.map(|(_, name)| {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(name.into(), font.clone(), egui::Color32::WHITE);
-            galley.size().x
-        });
-        let around = (inner.width() - names.iter().sum::<f32>()) / 3.0;
-        widths = names.map(|name| name + around);
-    }
-    let lefts = [0.0, widths[0], widths[0] + widths[1]];
     // The mark slides to the one that is chosen.
     let place = panels.iter().position(|(p, _)| *p == shown).unwrap_or(0) as f32;
     let time = ui.style().animation_time * 0.75;
     let id = ui.scope_id().with("chosen panel");
     let place = ui.ctx().animate_value_with_time(id, place, time);
-    let (from, part) = ((place as usize).min(2), place.fract());
-    let between = |values: [f32; 3]| egui::lerp(values[from]..=values[(from + 1).min(2)], part);
     let mark = Rect::from_min_size(
-        inner.min + vec2(between(lefts), 0.0),
-        vec2(between(widths), inner.height()),
+        inner.min + vec2(width * place, 0.0),
+        vec2(width, inner.height()),
     );
     let raised = theme::raised_choice(ui.visuals());
     ui.painter().rect_filled(mark, 7.0, raised);
     for (n, (panel, name)) in panels.into_iter().enumerate() {
-        let min = inner.min + vec2(lefts[n], 0.0);
-        let rect = Rect::from_min_size(min, vec2(widths[n], inner.height()));
+        let min = inner.min + vec2(width * n as f32, 0.0);
+        let rect = Rect::from_min_size(min, vec2(width, inner.height()));
         let id = ui.scope_id().with(("panel", n));
-        // A drag belongs to it too, not to the title bar behind.
-        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let response = ui.interact(rect, id, Sense::click());
         let active = shown == panel;
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
         let visuals = ui.visuals();
@@ -98,13 +76,8 @@ pub fn header(ui: &mut egui::Ui, shown: Panel, buttons: Option<f32>) -> Option<P
         if response.has_focus() {
             icons::focus_ring(painter, rect, visuals);
         }
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            name,
-            font.clone(),
-            color,
-        );
+        let font = FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into()));
+        painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
         if response.clicked() {
             choice = Some(panel);
         }

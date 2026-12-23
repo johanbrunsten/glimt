@@ -213,7 +213,7 @@ jobs:
           screencapture -x pictures/screen.png || true
           wait $pid || { cat full.txt; exit 1; }
           cat full.txt
-          grep -q '^panel=Some(Pages) top=TopRow { height: 48.0, buttons: None }' full.txt
+          grep -q '^panel=Some(Pages) top=TopRow { height: 48.0, buttons: None, ' full.txt
 
       - uses: actions/upload-artifact@v7
         if: runner.os == 'macOS' && !cancelled()

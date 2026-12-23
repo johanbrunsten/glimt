@@ -104,18 +104,16 @@ pub struct TopRow {
     /// Where the system's window buttons end, if they are in the row. Then
     /// the row is also what the window is moved by.
     pub buttons: Option<f32>,
+    /// Whether the row goes on above the side panel, with the button for it.
+    pub over_panel: bool,
 }
 
 impl TopRow {
     pub const PLAIN: Self = Self {
         height: BAR,
         buttons: None,
+        over_panel: false,
     };
-
-    /// How narrow the side panel can be.
-    fn narrowest_panel(self) -> f32 {
-        panel::narrowest(self.buttons)
-    }
 }
 
 /// A link out of the document that the reader clicked.
@@ -155,6 +153,8 @@ pub struct GlimtApp {
     last_panel: Panel,
     /// The right edge of the side panel, once it is all there.
     panel_edge: Option<f32>,
+    /// The right edge of what shows of it.
+    panel_right: f32,
     /// The page last followed in the thumbnails, and of which document.
     followed: Option<(u64, usize)>,
     leaving: Option<Leaving>,
@@ -234,6 +234,7 @@ impl GlimtApp {
             before_search: None,
             last_panel: Panel::Pages,
             panel_edge: None,
+            panel_right: 0.0,
             followed: None,
             leaving: None,
             help: opts.smoke_panel.as_deref() == Some("help"),
@@ -830,12 +831,17 @@ impl GlimtApp {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.horizontal_centered(|ui| {
-            // Clear of the window buttons, when the panel is not under them.
-            let taken = self.top.buttons.map_or(0.0, |x| x - ui.max_rect().min.x);
-            ui.add_space(taken.max(FLOAT));
-            let panel = Command::Panel;
-            if command_button(ui, Icon::Panel, panel, status).clicked() {
-                chosen = Some(panel);
+            let left = ui.max_rect().min.x;
+            if self.top.over_panel {
+                // Clear of the button for the panel, when that is closed.
+                let taken = self.panel_button_at(left) + icons::BUTTON + 6.0;
+                ui.add_space((taken - left).max(FLOAT));
+            } else {
+                ui.add_space(FLOAT);
+                let panel = Command::Panel;
+                if command_button(ui, Icon::Panel, panel, status).clicked() {
+                    chosen = Some(panel);
+                }
             }
             // Room for the buttons after the tabs.
             let buttons = if self.fluent { 4.0 } else { 3.0 };
@@ -872,8 +878,38 @@ impl GlimtApp {
         chosen
     }
 
+    /// The left side of the button for the side panel, where it is above the
+    /// panel: at the right end of it, but never on the window buttons.
+    fn panel_button_at(&self, panel_right: f32) -> f32 {
+        let least = self.top.buttons.unwrap_or(FLOAT);
+        (panel_right - FLOAT - icons::BUTTON).max(least)
+    }
+
+    /// That button. It follows the edge of the panel when it opens or closes.
+    fn panel_button(&self, ui: &mut egui::Ui, status: Status) -> Option<Command> {
+        if !self.top.over_panel {
+            return None;
+        }
+        let x = self.panel_button_at(self.panel_right);
+        let y = (self.top.height - icons::BUTTON) / 2.0;
+        let place = egui::Rect::from_min_size(
+            ui.max_rect().min + egui::vec2(x, y),
+            egui::Vec2::splat(icons::BUTTON),
+        );
+        let command = Command::Panel;
+        let place = egui::UiBuilder::new().max_rect(place);
+        let button = ui.scope_builder(place, |ui| {
+            // Not marked while the panel is open: that shows anyway.
+            let enabled = status.is_enabled(command);
+            let button = icons::button(ui, Icon::Panel, command.text(), false, enabled);
+            button.on_hover_text(hint(ui, command))
+        });
+        button.inner.clicked().then_some(command)
+    }
+
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         self.panel_edge = None;
+        self.panel_right = 0.0;
         if let Some(panel) = self.panel {
             self.last_panel = panel;
         }
@@ -890,7 +926,7 @@ impl GlimtApp {
         // Slow at both ends, and the same way back if it turns around.
         let part = part * part * (3.0 - 2.0 * part);
         let chosen = self.store.state.panel_width.unwrap_or(panel::WIDTH);
-        let width = panel::allowed_width(chosen, ui.available_width(), self.top.narrowest_panel());
+        let width = panel::allowed_width(chosen, ui.available_width());
         let at = self.tabs.current().and_then(|doc| {
             let view = doc.view.as_ref()?;
             Some((doc.id, view.current_page()))
@@ -900,13 +936,18 @@ impl GlimtApp {
         let margin = egui::Margin {
             left: 12,
             right: 12,
-            // In line with the tabs.
-            top: ((self.top.height - panel::HEADER) / 2.0) as i8,
+            // Below the row, or in line with the tabs.
+            top: if self.top.over_panel {
+                self.top.height as i8
+            } else {
+                ((self.top.height - panel::HEADER) / 2.0) as i8
+            },
             bottom: 0,
         };
         let whole = ui.available_rect_before_wrap();
         let slot = egui::Rect::from_min_size(whole.min, egui::vec2(width * part, whole.height()));
         ui.allocate_rect(slot, Sense::empty());
+        self.panel_right = slot.max.x;
         ui.painter().rect_filled(slot, 0.0, fill);
         // It slides in from the edge, and is as wide all the time.
         let area = egui::Rect::from_min_max(egui::pos2(slot.max.x - width, slot.min.y), slot.max);
@@ -921,11 +962,7 @@ impl GlimtApp {
         let mut child = ui.new_child(inside);
         let ui = &mut child;
         ui.shrink_clip_rect(slot);
-        let choice = panel::header(
-            ui,
-            shown,
-            self.top.buttons.map(|x| x - f32::from(margin.left)),
-        );
+        let choice = panel::header(ui, shown);
         // The first document gets its place before it is ready.
         if let Some(doc) = self.tabs.current_mut() {
             match shown {
@@ -985,9 +1022,7 @@ impl GlimtApp {
         if edge.double_clicked() {
             self.store.state.panel_width = None;
         } else if let Some(at) = edge.interact_pointer_pos().filter(|_| edge.dragged()) {
-            let width = at.x - window.min.x;
-            let least = self.top.narrowest_panel();
-            let width = panel::allowed_width(width, window.width(), least);
+            let width = panel::allowed_width(at.x - window.min.x, window.width());
             self.store.state.panel_width = Some(width.round());
         }
     }
@@ -1652,8 +1687,11 @@ impl eframe::App for GlimtApp {
                 )
                 .inner;
             let above = egui::UiBuilder::new().max_rect(window);
-            ui.scope_builder(above, |ui| self.panel_handle(ui));
-            command
+            let pressed = ui.scope_builder(above, |ui| {
+                self.panel_handle(ui);
+                self.panel_button(ui, status)
+            });
+            command.or(pressed.inner)
         };
         if let Some(command) = command {
             self.run(command, &ctx, frame);
@@ -3443,6 +3481,7 @@ mod tests {
         const ROW: TopRow = TopRow {
             height: 52.0,
             buttons: Some(93.0),
+            over_panel: true,
         };
         let files: Vec<_> = (0..12).map(|n| Pages::new(&format!("row{n}"), 1)).collect();
         let mut h = Harness::new(vec![files[0].0.clone()]);
@@ -3462,28 +3501,35 @@ mod tests {
         };
         // The tabs begin after the buttons of the window.
         let tab = h.app.tabs.place(0);
-        assert!(tab.min.x > 93.0, "{tab:?}");
+        let button = |x: f32| egui::pos2(x + icons::BUTTON / 2.0, 26.0);
+        assert!(tab.min.x > 93.0 + icons::BUTTON, "{tab:?}");
         assert!(!moves(&mut h, tab.center().x), "by a tab");
         assert!(moves(&mut h, 650.0), "by the empty part");
         assert!(!moves(&mut h, 800.0 - FLOAT - 16.0), "by a button");
         assert!(moves(&mut h, 40.0), "between the buttons");
 
-        // With the panel its header is there instead.
-        h.app.set_panel(Some(Panel::Pages));
+        // The button for the panel is beside them, or above the panel.
+        assert!(!moves(&mut h, 100.0), "by the button for the panel");
+        h.click(button(93.0));
+        assert_eq!(h.app.panel, Some(Panel::Pages));
         h.step(|_| {});
         h.step(|_| {});
+        let edge = h.app.panel_edge.expect("no panel");
         let place = |h: &Harness, text: &str| {
             let found = h.texts.iter().find(|(t, ..)| t == text);
             found.map(|(_, at, _)| *at).expect("text not shown")
         };
-        let pages = place(&h, strings::PANEL_PAGES);
-        assert!(pages.min.x > 93.0 && pages.max.y < 52.0, "{pages:?}");
         let search = place(&h, strings::SEARCH);
-        let edge = h.app.panel_edge.expect("no panel");
-        assert!(search.max.x < edge - 12.0, "{search:?} {edge}");
-        assert!(!moves(&mut h, pages.center().x), "by the header");
+        assert!(search.min.y > 52.0, "{search:?}");
+        assert_eq!(h.app.tabs.place(0).min.x, edge + FLOAT);
+        assert!(moves(&mut h, 150.0), "above the panel");
         h.click(search.center());
         assert_eq!(h.app.panel, Some(Panel::Search));
+        h.click(button(edge - FLOAT - icons::BUTTON));
+        assert_eq!(h.app.panel, None);
+        h.step(|_| {});
+        assert_eq!(h.app.tabs.place(0).min.x, tab.min.x);
+        h.app.set_panel(Some(Panel::Pages));
 
         // However many tabs, there is something to hold.
         for file in &files[1..] {

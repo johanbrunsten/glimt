@@ -505,7 +505,7 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **En tom `NSToolbar` gör titelraden högre**, så att systemet självt lägger knapparna mitt i raden. Att flytta knapparna för hand hade krävt att de flyttades tillbaka vid varje storleksändring. I helskärm göms verktygsraden, annars täcker den sidorna.
 - **Höjden och var knapparna slutar läses från systemet** varje bildruta (`macos_open::top_row`), eftersom de skiljer sig mellan versioner av macOS.
 - **Fönstret flyttas med den tomma delen av raden**, även under en dialog. Minst 56 punkter lämnas alltid fria bredvid flikarna. Dubbelklick följer systemets inställning. winits vy svarar nu nej på `mouseDownCanMoveWindow`, annars följer fönstret med när en flik dras.
-- **Sidopanelen är minst så bred att valet av panel ryms bredvid fönsterknapparna**, cirka 262 punkter. I helskärm och på Windows gäller 216 som förut (D-030).
+- **Knappen för sidopanelen ligger ovanför panelen**, i dess högra kant, och bredvid fönsterknapparna när panelen är stängd, som i Förhandsvisning (användarens val efter prov). Den är därför inte markerad när panelen är öppen. Valet mellan Sidor, Innehåll och Sök ligger överst i panelen, under raden. På Windows ligger knappen kvar bland flikarna.
 - **Bladet från D-028 har inget rundat hörn och inget mellanrum ovanför** på någon plattform.
 
 **Kontroll:** `GLIMT_SMOKE_MENU=mouse:X,Y` klickar genom AppKit, i CI på knappen för sidopanelen. Att dra fönstret med musen måste provas för hand.
