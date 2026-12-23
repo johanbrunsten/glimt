@@ -255,6 +255,15 @@ jobs:
           picture look-light light look $D
           picture start light more
           GLIMT_SMOKE_PANEL=pages picture panel light more $D
+          # The screen, to see the title bar of the system as well.
+          for look in light dark; do
+            mkdir -p "conf-$look"
+            printf 'glimt 1\ntheme %s\nwindow normal 900 600 40 40\n' $look > "conf-$look/glimt.conf"
+            GLIMT_CONFIG_DIR="conf-$look" GLIMT_SMOKE_SECONDS=10 GLIMT_SMOKE_PANEL=pages "$B" $D > screen.txt 2>&1 & pid=$!
+            sleep 7
+            powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \$s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \$b = New-Object System.Drawing.Bitmap \$s.Width, \$s.Height; [System.Drawing.Graphics]::FromImage(\$b).CopyFromScreen(\$s.Location, [System.Drawing.Point]::Empty, \$s.Size); \$b.Save('$(cygpath -w "$PWD")\pictures\screen-$look.png')" || echo "::warning::no picture of the screen"
+            wait $pid || { cat screen.txt; exit 1; }
+          done
           exit $failed
 
       - uses: actions/upload-artifact@v7

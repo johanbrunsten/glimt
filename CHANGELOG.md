@@ -9,6 +9,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - Windows: texten i programmet visas med Segoe UI.
 - macOS: flikarna och knapparna ligger i fönstrets titelrad. Knappen för sidopanelen ligger ovanför panelen, eller bredvid fönsterknapparna när den är stängd.
 - Raden med flikar går ända upp och ut i kanten, utan rundat hörn och mellanrum.
+- Windows 11: titelraden, raden med flikar och sidopanelen har samma färg.
 
 ## [0.2.0] - 2026-12-22
 

@@ -174,6 +174,9 @@ pub struct GlimtApp {
     /// As on Windows 11: no menu bar, but a button for the menu.
     fluent: bool,
     top: TopRow,
+    /// The colour the title bar was given.
+    #[cfg(windows)]
+    title_fill: Option<egui::Color32>,
     /// A smoke test has pressed or dropped what it was to.
     rehearsed: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
@@ -247,6 +250,8 @@ impl GlimtApp {
             focus_page_input: false,
             received: Vec::new(),
             top: TopRow::PLAIN,
+            #[cfg(windows)]
+            title_fill: None,
             rehearsed: false,
             fluent: cfg!(not(target_os = "macos"))
                 || opts
@@ -1027,6 +1032,34 @@ impl GlimtApp {
         }
     }
 
+    /// Behind the tabs. Under a title bar of the system it has the colour of
+    /// that and of the side panel, so that the three are one.
+    fn row_fill(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        if self.top.over_panel {
+            theme::surface(visuals)
+        } else {
+            theme::side(visuals)
+        }
+    }
+
+    /// Gives the title bar the colour of the row below it. Windows 10 keeps
+    /// its own.
+    #[cfg(windows)]
+    fn colour_title_bar(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use winit::platform::windows::{Color, WindowExtWindows};
+        let visuals = &ctx.global_style().visuals;
+        let fill = self.row_fill(visuals);
+        if self.title_fill == Some(fill) {
+            return;
+        }
+        if let Some(window) = frame.winit_window() {
+            let rgb = |c: egui::Color32| Color::from_rgb(c.r(), c.g(), c.b());
+            window.set_title_background_color(Some(rgb(fill)));
+            window.set_title_text_color(rgb(visuals.text_color()));
+            self.title_fill = Some(fill);
+        }
+    }
+
     /// The sheet with the tabs and the document.
     fn sheet(
         &mut self,
@@ -1039,13 +1072,14 @@ impl GlimtApp {
         let visuals = ui.visuals();
         let line = visuals.widgets.noninteractive.bg_stroke;
         let painter = ui.painter();
-        painter.rect_filled(area, 0.0, theme::surface(visuals));
         let (bar, pages) = area.split_top_bottom_at_y(area.min.y + self.top.height);
+        painter.rect_filled(bar, 0.0, self.row_fill(visuals));
         painter.rect_filled(pages, 0.0, theme::canvas(visuals));
         painter.hline(pages.x_range(), pages.min.y, line);
         if area.min.x > 0.0 {
-            // Beside the side panel.
-            painter.vline(area.min.x + 0.5, area.y_range(), line);
+            // Beside the side panel, as far up as the colours differ.
+            let beside = if self.top.over_panel { area } else { pages };
+            painter.vline(area.min.x + 0.5, beside.y_range(), line);
         }
         let chosen = ui
             .scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
@@ -1284,8 +1318,15 @@ impl GlimtApp {
         let ctx = ui.ctx().clone();
         let (mut chosen, mut reopen) = (None, false);
         let area = ui.max_rect();
-        ui.painter()
-            .rect_filled(area, 0.0, theme::surface(ui.visuals()));
+        let visuals = ui.visuals();
+        let painter = ui.painter();
+        painter.rect_filled(area, 0.0, theme::surface(visuals));
+        if !self.top.over_panel {
+            let (row, rest) = area.split_top_bottom_at_y(area.min.y + self.top.height);
+            painter.rect_filled(row, 0.0, self.row_fill(visuals));
+            let line = visuals.widgets.noninteractive.bg_stroke;
+            painter.hline(rest.x_range(), rest.min.y, line);
+        }
         let width = (area.width() - 48.0).min(720.0);
         let mut inner =
             egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
@@ -1636,9 +1677,11 @@ impl eframe::App for GlimtApp {
             }
         });
         #[cfg(target_os = "macos")]
-        if let Some(top) = crate::macos_open::top_row() {
+        if let Some(top) = crate::macos_open::top_row().filter(|_| !self.fluent) {
             self.top = top;
         }
+        #[cfg(windows)]
+        self.colour_title_bar(&ctx, frame);
         self.collect_files(&ctx);
         self.poll_documents(&ctx);
 
