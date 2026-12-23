@@ -1056,6 +1056,9 @@ impl GlimtApp {
             let rgb = |c: egui::Color32| Color::from_rgb(c.r(), c.g(), c.b());
             window.set_title_background_color(Some(rgb(fill)));
             window.set_title_text_color(rgb(visuals.text_color()));
+            if self.title_fill.is_none() {
+                set_icons(window);
+            }
             self.title_fill = Some(fill);
         }
     }
@@ -1767,6 +1770,24 @@ impl eframe::App for GlimtApp {
         // An orderly end, however soon.
         self.store.state.restoring = false;
         self.store.finish();
+    }
+}
+
+/// Shows the icon of the program (glimt.rc) in the title bar and the taskbar.
+#[cfg(windows)]
+fn set_icons(window: &winit::window::Window) {
+    use winit::platform::windows::{IconExtWindows, WindowExtWindows};
+    let icon = |points: f64| {
+        let side = (points * window.scale_factor()).round() as u32;
+        let size = winit::dpi::PhysicalSize::new(side, side);
+        winit::window::Icon::from_resource(1, Some(size))
+    };
+    match (icon(16.0), icon(32.0)) {
+        (Ok(small), Ok(large)) => {
+            window.set_window_icon(Some(small));
+            window.set_taskbar_icon(Some(large));
+        }
+        (Err(e), _) | (_, Err(e)) => eprintln!("glimt: no icon: {e}"),
     }
 }
 

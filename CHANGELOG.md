@@ -2,7 +2,7 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-23
 
 ### Ändrat
 - Windows: menyraden är ersatt av knappen "…" till höger om flikarna, och menyerna följer Windows 11.
@@ -10,6 +10,10 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - macOS: flikarna och knapparna ligger i fönstrets titelrad. Knappen för sidopanelen ligger ovanför panelen, eller bredvid fönsterknapparna när den är stängd.
 - Raden med flikar går ända upp och ut i kanten, utan rundat hörn och mellanrum.
 - Windows 11: titelraden, raden med flikar och sidopanelen har samma färg.
+
+### Rättat
+- Glimts egen ikon visas i titelraden och aktivitetsfältet på Windows och i Dock på macOS medan programmet är igång.
+- Windows: filens egenskaper visar rätt version.
 
 ## [0.2.0] - 2026-12-22
 

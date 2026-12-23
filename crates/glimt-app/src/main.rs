@@ -250,6 +250,9 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
     phase("settings_read");
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(strings::APP_NAME)
+        // The one of the program itself. Otherwise eframe shows its own, in
+        // the Dock as well.
+        .with_icon(eframe::egui::IconData::default())
         .with_inner_size([1100.0, 800.0])
         .with_min_inner_size([640.0, 360.0])
         // macOS: the tabs are in the title bar (macos_open::install_top_row).
@@ -331,6 +334,17 @@ fn take_drops(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_resources_have_the_version() {
+        let numbers = env!("CARGO_PKG_VERSION").replace('.', ",");
+        let resources = include_str!("../glimt.rc");
+        for name in ["FILEVERSION", "PRODUCTVERSION"] {
+            let line = resources.lines().find(|l| l.starts_with(name));
+            let line = line.unwrap_or_default();
+            assert!(line.ends_with(&format!(" {numbers},0")), "{line}");
+        }
+    }
 
     fn parse(v: &[&str]) -> Result<Args, String> {
         parse_args(v.iter().map(OsString::from))
