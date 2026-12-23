@@ -482,6 +482,13 @@ impl View {
         }
     }
 
+    /// The actual size, before anything has been shown.
+    pub fn zoom_to_start(&mut self) {
+        self.fit = Fit::Free;
+        self.zoom = ACTUAL_SIZE;
+        self.scroll_to(0.0);
+    }
+
     pub fn set_fit(&mut self, fit: Fit) {
         let page = self.current_page();
         self.fit = fit;

@@ -115,6 +115,47 @@ pub fn lost_files(names: &[String]) -> String {
     text
 }
 
+pub const SETTINGS: &str = "Inställningar";
+pub const MENU_SETTINGS: &str = "Inställningar…";
+pub const SETTINGS_GENERAL: &str = "Allmänt";
+pub const SETTINGS_PRIVACY: &str = "Integritet";
+pub const LOCKED: &str = "Avstängt av din organisation.";
+pub const REOPEN: &str = "Öppna flikarna från förra gången";
+pub const REOPEN_HINT: &str = "Av: Glimt sparar inte vilka flikar som är öppna.";
+pub const START_ZOOM: &str = "Zoom i ett nytt dokument";
+pub const START_ZOOM_HINT: &str = "Dokument med sparad läsplats öppnas som du lämnade dem.";
+pub const START_PANEL: &str = "Sidopanelen när Glimt startar";
+pub const START_PANEL_LAST: &str = "Som förra gången";
+pub const START_PANEL_OPEN: &str = "Öppen";
+pub const START_PANEL_CLOSED: &str = "Stängd";
+pub const PAGES_HINT: &str = "Automatiskt: inverterade när gränssnittet är mörkt.";
+pub const STILL: &str = "Mindre rörelse";
+pub const STILL_HINT: &str = "Zoom, sidopanel och markeringar byter läge direkt.";
+pub const STILL_SYSTEM: &str = "Påslaget i systemets inställningar.";
+pub const SHARE: &str = "Dela kopierad text med mina andra enheter";
+pub const SHARE_HINT: &str = "Av: kopierad text går bara att klistra in på den här datorn.";
+pub const SHARE_WARNING: &str = if cfg!(target_os = "macos") {
+    "Text som du kopierar i Glimt kan då lämna datorn. Den blir tillgänglig på dina andra \
+     enheter med samma Apple-konto, genom Apples Universella urklipp. Glimt kan inte styra \
+     eller se hur den överförs. Slå inte på det om du arbetar med känsliga dokument."
+} else {
+    "Text som du kopierar i Glimt kan då lämna datorn. Är synkning av Urklipp på i Windows \
+     skickas den genom Microsofts molntjänst till dina andra enheter med samma konto. Glimt \
+     kan inte styra eller se hur den överförs. Slå inte på det om du arbetar med känsliga \
+     dokument."
+};
+pub const SHARE_ANYWAY: &str = "Slå på delning";
+pub const RECENT_HINT: &str = "Av: listan töms, och inga nya filnamn läggs till.";
+pub const PLACES: &str = "Kom ihåg var jag var i varje dokument";
+pub const PLACES_HINT: &str = "Sparas utan filnamn. Av: alla sparade läsplatser tas bort.";
+pub const CLEAR_HISTORY: &str = "Rensa historik";
+pub const CLEAR_HINT: &str = "Tar bort senaste filer och läsplatser. Öppna flikar finns kvar.";
+pub const CLEARED: &str = "Historiken är rensad. Öppna flikar finns kvar tills du stänger dem.";
+pub const ABOUT_PRIVACY: &str = "Läs om integritet";
+/// Shown in the browser, after the reader has agreed.
+pub const PRIVACY_PAGE: &str =
+    "https://github.com/johanbrunsten/glimt/blob/main/docs/integritet.md";
+
 pub const HELP: &str = "Kortkommandon";
 pub const CLOSE: &str = "Stäng";
 pub const SWITCH_TAB: &str = "Nästa och föregående flik";

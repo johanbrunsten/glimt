@@ -12,6 +12,7 @@ use crate::look::{Look, PageMode};
 use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
 use crate::panel::{self, Panel};
 use crate::search::Action;
+use crate::settings::{Act, Settings};
 use crate::state::{Store, Window};
 use crate::tabs::{self, TabAction, Tabs};
 use crate::view::{Fit, ACTUAL_SIZE};
@@ -160,6 +161,9 @@ pub struct GlimtApp {
     leaving: Option<Leaving>,
     /// The list of shortcuts is shown.
     help: bool,
+    settings: Option<Settings>,
+    /// The system asks for less motion.
+    system_still: bool,
     error: Option<OpenError>,
     /// The frame that first painted a new document, until its time is logged.
     painted_in_frame: Option<u64>,
@@ -196,17 +200,15 @@ impl GlimtApp {
         cc.egui_ctx.set_fonts(fonts::definitions());
         theme::install(&cc.egui_ctx);
         match opts.smoke_look.as_deref() {
-            Some("light") => store.state.theme = ThemePreference::Light,
-            Some("dark") => store.state.theme = ThemePreference::Dark,
-            Some("sepia") => store.state.pages = Some(PageMode::Sepia),
-            Some("inverted") => store.state.pages = Some(PageMode::Inverted),
+            Some("light") => store.state.choices.theme = ThemePreference::Light,
+            Some("dark") => store.state.choices.theme = ThemePreference::Dark,
+            Some("sepia") => store.state.choices.pages = Some(PageMode::Sepia),
+            Some("inverted") => store.state.choices.pages = Some(PageMode::Inverted),
             _ => {}
         }
-        cc.egui_ctx.set_theme(store.state.theme);
-        if external::reduced_motion() {
-            cc.egui_ctx
-                .all_styles_mut(|style| style.animation_time = 0.0);
-        }
+        cc.egui_ctx.set_theme(store.state.choices.theme);
+        let system_still = external::reduced_motion();
+        set_motion(&cc.egui_ctx, system_still || store.state.choices.still);
         // Cmd/Ctrl and +/- zoom the document, not the interface.
         cc.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
@@ -234,7 +236,11 @@ impl GlimtApp {
             restored: None,
             held_back: Vec::new(),
             look: Look::new(cc.wgpu_render_state.as_ref()),
-            panel: store.state.panel,
+            panel: match store.state.choices.start_panel {
+                None => store.state.panel,
+                Some(true) => store.state.panel.or(Some(Panel::Pages)),
+                Some(false) => None,
+            },
             store,
             before_search: None,
             last_panel: Panel::Pages,
@@ -243,6 +249,12 @@ impl GlimtApp {
             followed: None,
             leaving: None,
             help: opts.smoke_panel.as_deref() == Some("help"),
+            settings: opts
+                .smoke_panel
+                .as_deref()
+                .and_then(|p| p.strip_prefix("settings-"))
+                .map(Settings::at),
+            system_still,
             error: None,
             painted_in_frame: None,
             series: None,
@@ -436,7 +448,11 @@ impl GlimtApp {
         let (name, opened) = match file {
             Incoming::File(path) => {
                 let opened = Document::open(path.clone(), ctx).map(|mut doc| {
+                    if let Some(path) = path.to_str() {
+                        self.store.opened(path);
+                    }
                     let known = path.to_str().and_then(|p| self.store.find(p));
+                    doc.start_zoom = self.store.state.choices.zoom;
                     doc.resume = known.map(|k| (k.version, k.place));
                     doc
                 });
@@ -444,7 +460,10 @@ impl GlimtApp {
             }
             Incoming::Attachment { name, contents } => match contents {
                 Ok(contents) => {
-                    let opened = Document::open_attachment(&name, contents, ctx);
+                    let opened = Document::open_attachment(&name, contents, ctx).map(|mut doc| {
+                        doc.start_zoom = self.store.state.choices.zoom;
+                        doc
+                    });
                     (name, opened)
                 }
                 Err(e) => {
@@ -674,6 +693,7 @@ impl GlimtApp {
                 | Command::FitWidth
                 | Command::FitPage
                 | Command::GoToPage => doc.is_some(),
+                Command::ShowRecent => !state.locks.recent,
                 _ => true,
             };
             let fit = doc.and_then(|d| d.view.as_ref()).map(|v| v.fit());
@@ -681,14 +701,14 @@ impl GlimtApp {
                 Command::Panel => self.panel.is_some() && doc.is_some(),
                 Command::FitWidth => fit == Some(Fit::Width),
                 Command::FitPage => fit == Some(Fit::Page),
-                Command::PagesAuto => state.pages.is_none(),
-                Command::PagesNormal => state.pages == Some(PageMode::Normal),
-                Command::PagesInverted => state.pages == Some(PageMode::Inverted),
-                Command::PagesSepia => state.pages == Some(PageMode::Sepia),
-                Command::ThemeSystem => state.theme == ThemePreference::System,
-                Command::ThemeLight => state.theme == ThemePreference::Light,
-                Command::ThemeDark => state.theme == ThemePreference::Dark,
-                Command::ShowRecent => state.show_recent,
+                Command::PagesAuto => state.choices.pages.is_none(),
+                Command::PagesNormal => state.choices.pages == Some(PageMode::Normal),
+                Command::PagesInverted => state.choices.pages == Some(PageMode::Inverted),
+                Command::PagesSepia => state.choices.pages == Some(PageMode::Sepia),
+                Command::ThemeSystem => state.choices.theme == ThemePreference::System,
+                Command::ThemeLight => state.choices.theme == ThemePreference::Light,
+                Command::ThemeDark => state.choices.theme == ThemePreference::Dark,
+                Command::ShowRecent => state.keeps_recent(),
                 _ => false,
             };
             status.enabled |= u64::from(enabled) << command.tag();
@@ -703,9 +723,9 @@ impl GlimtApp {
 
     /// Does what a menu, a button or a shortcut says.
     fn run(&mut self, command: Command, ctx: &egui::Context, frame: &eframe::Frame) {
-        let set_pages = |app: &mut Self, mode| app.store.state.pages = mode;
+        let set_pages = |app: &mut Self, mode| app.store.state.choices.pages = mode;
         let set_theme = |app: &mut Self, theme| {
-            app.store.state.theme = theme;
+            app.store.state.choices.theme = theme;
             ctx.set_theme(theme);
         };
         match command {
@@ -729,6 +749,7 @@ impl GlimtApp {
             Command::Search => self.set_panel(Some(Panel::Search)),
             Command::GoToPage => self.focus_page_input = true,
             Command::Help => self.help = true,
+            Command::Settings => self.settings = Some(Settings::default()),
             Command::PagesAuto => set_pages(self, None),
             Command::PagesNormal => set_pages(self, Some(PageMode::Normal)),
             Command::PagesInverted => set_pages(self, Some(PageMode::Inverted)),
@@ -737,7 +758,7 @@ impl GlimtApp {
             Command::ThemeLight => set_theme(self, ThemePreference::Light),
             Command::ThemeDark => set_theme(self, ThemePreference::Dark),
             Command::ShowRecent => {
-                let show = !self.store.state.show_recent;
+                let show = !self.store.state.keeps_recent();
                 self.store.show_recent(show);
             }
             // To whatever has the keyboard: a text field or the document.
@@ -1467,9 +1488,13 @@ impl GlimtApp {
             let state = &mut self.store.state;
             // Attachments cannot be opened again.
             let saved = |d: &Document| d.saved_at().and_then(Path::to_str).map(str::to_owned);
-            let open: Vec<String> = self.tabs.iter().filter_map(saved).collect();
+            let mut open: Vec<String> = self.tabs.iter().filter_map(saved).collect();
             let before = self.tabs.iter().take(self.tabs.active());
             state.active = before.filter_map(saved).count();
+            if !state.reopens() {
+                open.clear();
+                state.active = 0;
+            }
             if state.tabs != open {
                 state.tabs = open;
             }
@@ -1640,6 +1665,54 @@ impl GlimtApp {
         self.help = !close;
     }
 
+    fn settings_modal(&mut self, ctx: &egui::Context) {
+        // The link has a dialog of its own, above this one.
+        let covered = self.leaving.is_some() || self.error.is_some();
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        let state = &mut self.store.state;
+        let (before, locks, still) = (state.choices, state.locks, self.system_still);
+        let (mut close, mut act) = (false, None);
+        let modal = modal(ctx, "settings").show(ctx, |ui| {
+            ui.set_width(crate::settings::WIDTH);
+            ui.label(medium(strings::SETTINGS, 16.0));
+            ui.add_space(8.0);
+            act = settings.show(ui, &mut state.choices, locks, still);
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = ui.button(strings::CLOSE).clicked();
+            });
+        });
+        let choices = state.choices;
+        if choices != before {
+            state.tidy();
+            if choices.theme != before.theme {
+                ctx.set_theme(choices.theme);
+            }
+            if choices.still != before.still {
+                set_motion(ctx, still || choices.still);
+            }
+            ctx.request_repaint();
+        }
+        match act {
+            Some(Act::ClearHistory) => {
+                let open = self.tabs.iter().filter_map(|d| d.saved_at()?.to_str());
+                self.store.clear_history(open);
+            }
+            Some(Act::ReadAboutPrivacy) => {
+                self.leaving = external::Address::new(strings::PRIVACY_PAGE).map(Leaving::Ask);
+            }
+            None => {}
+        }
+        close |= !covered
+            && (modal.should_close()
+                || ctx.input_mut(|i| i.consume_shortcut(&Command::Settings.shortcuts()[0])));
+        if close {
+            self.settings = None;
+        }
+    }
+
     fn error_modal(&mut self, ctx: &egui::Context) {
         let Some(error) = &self.error else { return };
         let mut close = false;
@@ -1692,7 +1765,7 @@ impl eframe::App for GlimtApp {
         if self.frames == 1 {
             rescue_window(frame, &ctx);
         }
-        self.look.mode = self.store.state.pages.unwrap_or({
+        self.look.mode = self.store.state.choices.pages.unwrap_or({
             if ctx.theme() == egui::Theme::Dark {
                 PageMode::Inverted
             } else {
@@ -1710,6 +1783,7 @@ impl eframe::App for GlimtApp {
 
         let modal_open = self.error.is_some()
             || self.help
+            || self.settings.is_some()
             || self.leaving.is_some()
             || self.opening.as_ref().is_some_and(|d| d.password.is_some());
         if !modal_open {
@@ -1763,6 +1837,7 @@ impl eframe::App for GlimtApp {
             self.run(command, &ctx, frame);
         }
         self.password_modal(&ctx);
+        self.settings_modal(&ctx);
         self.link_modal(&ctx);
         self.help_modal(&ctx);
         self.error_modal(&ctx);
@@ -1783,7 +1858,9 @@ impl eframe::App for GlimtApp {
     }
 
     fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
-        self.clipboard.copy(&mut output.platform_output.commands);
+        let share = self.store.state.shares();
+        self.clipboard
+            .copy(&mut output.platform_output.commands, share);
     }
 
     fn on_exit(&mut self) {
@@ -2178,9 +2255,20 @@ fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
         (strings::FIT_WIDTH, one(Command::FitWidth)),
         (strings::SELECT_ALL, one(Command::SelectAll)),
         (strings::COPY, one(Command::Copy)),
+        (strings::SETTINGS, one(Command::Settings)),
         (strings::HELP, one(Command::Help)),
     ]);
     list
+}
+
+/// Everything that moves goes by this time (D-030).
+fn set_motion(ctx: &egui::Context, still: bool) {
+    let time = if still {
+        0.0
+    } else {
+        egui::Style::default().animation_time
+    };
+    ctx.all_styles_mut(|style| style.animation_time = time);
 }
 
 fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
@@ -2994,7 +3082,7 @@ mod tests {
         doc.go_to_page(20);
         doc.zoom_to(1.7);
         h.app.set_panel(Some(Panel::Outline));
-        h.app.store.state.theme = ThemePreference::Dark;
+        h.app.store.state.choices.theme = ThemePreference::Dark;
         h.step(|_| {});
         eframe::App::on_exit(&mut h.app);
         drop(h);
@@ -3082,7 +3170,7 @@ mod tests {
             ),
         ] {
             h.ctx.set_theme(theme);
-            h.app.store.state.pages = pages;
+            h.app.store.state.choices.pages = pages;
             let before = h.doc().texture_bytes();
             h.step(|_| {});
             h.step(|_| {});
@@ -3106,8 +3194,8 @@ mod tests {
             h.click(egui::pos2(look.x - 60.0, y as f32));
             h.step(|_| {});
             let state = &h.app.store.state;
-            assert_eq!(h.ctx.options(|o| o.theme_preference), state.theme);
-            let now = (state.pages, state.theme);
+            assert_eq!(h.ctx.options(|o| o.theme_preference), state.choices.theme);
+            let now = (state.choices.pages, state.choices.theme);
             if seen.last() != Some(&now) {
                 seen.push(now);
             }
@@ -3138,6 +3226,120 @@ mod tests {
             h.key(close);
             assert!(!h.app.help, "{close:?}");
         }
+    }
+
+    impl Harness {
+        /// Where a text is that shows, the topmost if there are more.
+        fn text(&self, wanted: &str) -> Option<egui::Pos2> {
+            let found = self.texts.iter().rev();
+            let mut found = found.filter(|(t, at, clip)| t == wanted && clip.contains(at.center()));
+            found.next().map(|(_, at, _)| at.center())
+        }
+
+        fn click_text(&mut self, wanted: &str) {
+            for _ in 0..3 {
+                self.step(|_| {});
+            }
+            let at = self.text(wanted);
+            self.click(at.unwrap_or_else(|| panic!("no {wanted:?}")));
+            self.step(|_| {});
+        }
+    }
+
+    #[test]
+    fn settings_apply_at_once() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.command(Command::Settings);
+        assert!(h.app.settings.is_some());
+        // The document does not get the keyboard.
+        let before = h.view().zoom();
+        h.command(Command::ZoomIn);
+        assert_eq!(h.view().zoom(), before);
+
+        h.click_text(strings::START_PANEL_CLOSED);
+        h.click_text(strings::FIT_PAGE);
+        h.click_text(strings::LOOK);
+        h.click_text(strings::THEME_DARK);
+        let choices = h.app.store.state.choices;
+        assert_eq!(choices.start_panel, Some(false));
+        assert_eq!(choices.zoom, crate::state::StartZoom::Page);
+        assert_eq!(choices.theme, ThemePreference::Dark);
+        let theme = h.ctx.options(|o| o.theme_preference);
+        assert_eq!(theme, ThemePreference::Dark);
+        if !h.app.system_still {
+            h.click_text(strings::STILL);
+            assert_eq!(h.ctx.global_style().animation_time, 0.0);
+            h.click_text(strings::STILL);
+            assert!(h.ctx.global_style().animation_time > 0.0);
+        }
+        h.key(Key::Escape);
+        assert!(h.app.settings.is_none());
+        h.command(Command::Settings);
+        h.command(Command::Settings);
+        assert!(h.app.settings.is_none());
+
+        // A new document opens as chosen.
+        h.drop_file(core_file("tests/data/search.pdf"));
+        h.until("second", |a| a.tabs.len() == 2);
+        assert_eq!(h.view().fit(), Fit::Page);
+    }
+
+    #[test]
+    fn sharing_needs_a_yes_to_the_warning() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.command(Command::Settings);
+        h.click_text(strings::SETTINGS_PRIVACY);
+        h.click_text(strings::SHARE);
+        assert!(!h.app.store.state.shares());
+        assert!(h.text(strings::SHARE_ANYWAY).is_some());
+        h.click_text(strings::CANCEL);
+        assert!(!h.app.store.state.shares());
+        h.click_text(strings::SHARE);
+        h.click_text(strings::SHARE_ANYWAY);
+        assert!(h.app.store.state.shares());
+        // Off again needs no question.
+        h.click_text(strings::SHARE);
+        assert!(!h.app.store.state.shares());
+        assert!(h.text(strings::SHARE_ANYWAY).is_none());
+
+        // Not while the organisation says no, whatever was chosen.
+        h.app.store.state.choices.share = true;
+        h.app.store.state.locks.share = true;
+        assert!(!h.app.store.state.shares());
+        h.click_text(strings::SHARE);
+        assert!(!h.app.store.state.shares());
+        assert!(h.text(strings::LOCKED).is_some());
+        assert!(h.text(strings::SHARE_ANYWAY).is_none());
+    }
+
+    #[test]
+    fn the_history_can_be_cleared() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.step(|_| {});
+        assert_eq!(h.app.store.state.files.len(), 1);
+        h.command(Command::Settings);
+        h.click_text(strings::SETTINGS_PRIVACY);
+        h.click_text(strings::CLEAR_HISTORY);
+        h.step(|_| {});
+        let state = &h.app.store.state;
+        assert!(state.files.is_empty() && state.recent.is_empty());
+        assert!(h.text(strings::CLEARED).is_some());
+
+        // The page about privacy is a link like any other: asked about first.
+        h.click_text(strings::ABOUT_PRIVACY);
+        assert!(matches!(h.app.leaving, Some(Leaving::Ask(_))));
+        h.key(Key::Escape);
+        assert!(h.app.leaving.is_none() && h.app.settings.is_some());
+
+        // Turned off, the tabs are not saved either.
+        h.click_text(strings::SETTINGS_GENERAL);
+        assert_eq!(h.app.store.state.tabs.len(), 1);
+        h.click_text(strings::REOPEN);
+        h.step(|_| {});
+        assert!(h.app.store.state.tabs.is_empty());
     }
 
     #[test]

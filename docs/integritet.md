@@ -9,7 +9,7 @@ Gäller från version 0.3. Glimt är gjort för att kunna läsa känsliga dokume
 Bara när du själv gör något av detta:
 
 - **Öppnar en länk.** Glimt visar hela adressen först och lämnar den sedan till din webbläsare eller ditt mejlprogram.
-- **Kopierar text.** Texten hamnar i datorns urklipp, där andra program på datorn kan läsa den. Glimt ber systemet att inte dela den med dina andra enheter. På Windows kan den finnas kvar i urklippshistoriken (Win+V) på datorn, om du har slagit på den.
+- **Kopierar text.** Texten hamnar i datorns urklipp, där andra program på datorn kan läsa den. Glimt ber systemet att inte dela den med dina andra enheter, om du inte har slagit på det i inställningarna. Då skickar systemet den: Universellt urklipp på macOS, Microsofts molntjänst på Windows. På Windows kan den finnas kvar i urklippshistoriken (Win+V) på datorn, om du har slagit på den.
 
 En fil som ligger i en mapp som synkas, till exempel OneDrive eller iCloud, synkas av det programmet. Det kan Glimt inte påverka.
 
@@ -19,12 +19,13 @@ Dokument och deras text sparas aldrig. Det här sparas i små textfiler som går
 
 | | Windows | macOS |
 |---|---|---|
-| Tema, sidornas färg och om senaste filer visas | `%APPDATA%\Glimt\glimt.conf` | `~/Library/Application Support/Glimt/glimt.conf` |
+| Det du har valt i inställningarna | `%APPDATA%\Glimt\glimt.conf` | `~/Library/Application Support/Glimt/glimt.conf` |
 | Öppna flikar och de åtta senaste filerna (sökvägar), var du var i de 200 senaste filerna, fönstrets plats och sidopanelen | `%LOCALAPPDATA%\Glimt\history.conf` | samma fil |
 
 - Den första mappen på Windows kopieras till en server på en del arbetsplatser. Därför står inga dokument där. Den andra stannar på datorn. Version 0.2.1 och äldre hade allt i den första; det flyttas första gången en nyare version startas. Kopior som redan finns på en server eller i en säkerhetskopia tas inte bort av Glimt.
 - Läspositioner sparas utan filnamn, med ett kontrolltal av sökvägen. Den som redan känner till en sökväg kan räkna ut om filen har lästs.
-- Listan över senaste filer stängs av i startvyn eller i menyn. Då töms den också.
+- Senaste filer, läspositioner och återöppning av flikar stängs av var för sig i inställningarna. Det som fanns sparat tas då bort.
+- **Rensa historik** i inställningarna tar bort senaste filer och läspositioner. Dokument som är öppna då noteras först när de öppnas igen, men flikarna sparas tills du stänger dem. Tidpunkten för rensningen sparas, så att ett annat öppet Glimt-fönster inte skriver tillbaka det gamla.
 - **Radera allt:** avsluta Glimt och ta bort mappen eller mapparna.
 
 En bilaga som dras från ett mejlprogram läses direkt till minnet på Windows. På macOS skriver mejlprogrammet den i en privat, tillfällig mapp, som Glimt raderar så snart filen är läst.
@@ -41,7 +42,32 @@ Datorns växlingsfil och viloläge kan innehålla delar av minnet från alla pro
 
 ## För organisationer
 
-Kräver administratör. Ändra sökvägen till där `glimt.exe` ligger.
+Kräver administratör.
+
+### Stänga av funktioner
+
+Värdet 0 (falskt) stänger av funktionen. Användaren ser i inställningarna att organisationen har stängt av den, och det som fanns sparat tas bort nästa gång Glimt startar. Andra värden ändrar ingenting: en låsning kan bara göra Glimt striktare. Kan ett värde inte läsas räknas funktionen som avstängd.
+
+| Namn | Stänger av |
+|---|---|
+| `ShareCopiedText` | delning av kopierad text med andra enheter |
+| `RecentFiles` | listan över senaste filer |
+| `ReadingPositions` | sparade läspositioner |
+| `ReopenTabs` | att flikar sparas och öppnas igen |
+
+**Windows:** DWORD-värden i `HKLM\SOFTWARE\Policies\Glimt`, till exempel:
+
+```powershell
+reg add "HKLM\SOFTWARE\Policies\Glimt" /v ShareCopiedText /t REG_DWORD /d 0 /f
+```
+
+Delningen är också avstängd om Windows egen princip `AllowCrossDeviceClipboard` är 0.
+
+**macOS:** hanterade inställningar (MDM) för `io.github.johanbrunsten.glimt`, med samma namn och booleska värden.
+
+### Nät och kraschrapporter på Windows
+
+Ändra sökvägen till där `glimt.exe` ligger.
 
 Neka Glimt nätet i Windows brandvägg:
 

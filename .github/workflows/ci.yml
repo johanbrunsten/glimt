@@ -278,6 +278,9 @@ jobs:
       - name: No network
         run: scripts/check-no-network.sh "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf
 
+      - name: Policy of an organisation
+        run: scripts/check-policy.sh "${{ steps.bin.outputs.path }}"
+
       - name: History and crash reports (Windows)
         if: runner.os == 'Windows'
         run: scripts/check-windows-privacy.sh "${{ steps.bin.outputs.path }}"
