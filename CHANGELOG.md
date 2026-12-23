@@ -2,6 +2,15 @@
 
 Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versioner följer [SemVer](https://semver.org/lang/sv/).
 
+## [Unreleased]
+
+### Skydd för känsliga dokument
+- Kopierad text stannar på datorn. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
+- macOS: systemet nekar Glimt nätet så länge programmet är igång.
+- Windows: öppna flikar, senaste filer och läspositioner ligger i en mapp som stannar på datorn, även på arbetsplatser där inställningar kopieras till en server. Det som redan finns flyttas vid första starten.
+- Windows: de flesta krascher ger ingen kraschrapport, och övriga görs utan den del av minnet där dokument ligger.
+- Ny sida: [vad Glimt sparar och hur det skyddas](docs/integritet.md).
+
 ## [0.2.1] - 2026-12-23
 
 ### Ändrat

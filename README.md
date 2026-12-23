@@ -6,6 +6,8 @@ En avskalad och snabb PDF-läsare för Windows och macOS, skriven i Rust. Glimt 
 
 Glimt är ett personligt verktyg som delas öppet, **utan supportåtagande**.
 
+Glimt skickar ingenting från datorn. Se [vad som sparas och hur det skyddas](docs/integritet.md).
+
 ## Ladda ner
 
 Under [Releases](../../releases):

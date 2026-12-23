@@ -79,6 +79,27 @@ pub fn set_repaint_context(ctx: eframe::egui::Context) {
     let _ = WAKE.set(ctx);
 }
 
+/// Puts text on the clipboard of this Mac only. Without the option, Universal
+/// Clipboard offers it to the user's other devices.
+pub fn copy_here(text: &str) -> Result<(), String> {
+    const CURRENT_HOST_ONLY: usize = 1;
+    let (text, kind) = (
+        NSString::from_str(text),
+        NSString::from_str("public.utf8-plain-text"),
+    );
+    // SAFETY: standard AppKit selectors with correct signatures. The strings
+    // live through the calls.
+    let done: bool = unsafe {
+        let board: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        if board.is_null() {
+            return Err("no pasteboard".into());
+        }
+        let _: isize = msg_send![board, prepareForNewContentsWithOptions: CURRENT_HOST_ONLY];
+        msg_send![board, setString: &*text, forType: &*kind]
+    };
+    done.then_some(()).ok_or("the pasteboard refused".into())
+}
+
 /// Takes the paths received since the last call.
 pub fn take_pending() -> Vec<PathBuf> {
     match PENDING.lock() {
