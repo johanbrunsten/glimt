@@ -6,7 +6,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ### Nytt
 - Inställningsfönster: Cmd+, på macOS, Ctrl+, eller knappen "…" på Windows. Där väljer du återöppning av flikar, zoom i nya dokument, sidopanelen vid start, utseende, mindre rörelse och vad Glimt sparar.
-- Kopierad text kan delas med dina andra enheter, om du slår på det. Det är avstängt från början, och en varning visas först.
+- Kopierad text kan delas mellan dina egna enheter med samma konto, om du slår på det. Det är avstängt från början, och en varning visas först.
 - Knappen "Rensa historik" tar bort senaste filer och läsplatser.
 - Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser och återöppning av flikar.
 

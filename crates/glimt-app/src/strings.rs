@@ -132,17 +132,20 @@ pub const PAGES_HINT: &str = "Automatiskt: inverterade när gränssnittet är m�
 pub const STILL: &str = "Mindre rörelse";
 pub const STILL_HINT: &str = "Zoom, sidopanel och markeringar byter läge direkt.";
 pub const STILL_SYSTEM: &str = "Påslaget i systemets inställningar.";
-pub const SHARE: &str = "Dela kopierad text med mina andra enheter";
-pub const SHARE_HINT: &str = "Av: kopierad text går bara att klistra in på den här datorn.";
+pub const SHARE: &str = "Dela kopierad text mellan mina egna enheter";
+pub const SHARE_HINT: &str = if cfg!(target_os = "macos") {
+    "Gäller enheter med samma Apple-konto. Av: texten stannar på datorn."
+} else {
+    "Gäller enheter med samma Microsoft- eller arbetskonto. Av: texten stannar på datorn."
+};
 pub const SHARE_WARNING: &str = if cfg!(target_os = "macos") {
-    "Text som du kopierar i Glimt kan då lämna datorn. Den blir tillgänglig på dina andra \
-     enheter med samma Apple-konto, genom Apples Universella urklipp. Glimt kan inte styra \
-     eller se hur den överförs. Slå inte på det om du arbetar med känsliga dokument."
+    "Text som du kopierar i Glimt kan då lämna datorn. Den skickas till dina egna enheter med \
+     Apples Universella urklipp. Glimt kan inte styra eller se hur den överförs. Slå inte på \
+     det om du arbetar med känsliga dokument."
 } else {
     "Text som du kopierar i Glimt kan då lämna datorn. Är synkning av Urklipp på i Windows \
-     skickas den genom Microsofts molntjänst till dina andra enheter med samma konto. Glimt \
-     kan inte styra eller se hur den överförs. Slå inte på det om du arbetar med känsliga \
-     dokument."
+     skickas den till dina egna enheter genom Microsofts molntjänst. Glimt kan inte styra \
+     eller se hur den överförs. Slå inte på det om du arbetar med känsliga dokument."
 };
 pub const SHARE_ANYWAY: &str = "Slå på delning";
 pub const RECENT_HINT: &str = "Av: listan töms, och inga nya filnamn läggs till.";
