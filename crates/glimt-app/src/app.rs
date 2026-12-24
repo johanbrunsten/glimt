@@ -1,6 +1,7 @@
 //! The eframe application: receives files from every source, opens them in
 //! the background and shows the document with its toolbar.
 
+use crate::bookmarks;
 use crate::clipboard::Clipboard;
 use crate::commands::{self, Command, Item, Status};
 use crate::context::{Choice, Context};
@@ -17,7 +18,7 @@ use crate::search_all::{self, Place, SearchAll};
 use crate::settings::{Act, Settings};
 use crate::state::{Store, Window};
 use crate::tabs::{self, TabAction, Tabs};
-use crate::view::{Fit, ACTUAL_SIZE};
+use crate::view::{Fit, View, ACTUAL_SIZE};
 use crate::{fonts, language, strings, theme};
 use eframe::egui::{
     self, Align, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText, Sense,
@@ -604,6 +605,9 @@ impl GlimtApp {
                     let known = path.to_str().and_then(|p| self.store.find(p));
                     doc.start_zoom = self.store.state.choices.zoom;
                     doc.resume = known.map(|k| (k.version, k.place));
+                    if let Some(path) = saved_path(&doc) {
+                        doc.marks = self.store.bookmarks(path);
+                    }
                     doc
                 });
                 (path.to_string_lossy().into_owned(), opened)
@@ -856,7 +860,8 @@ impl GlimtApp {
                 | Command::ActualSize
                 | Command::FitWidth
                 | Command::FitPage
-                | Command::GoToPage => doc.is_some(),
+                | Command::GoToPage
+                | Command::Bookmark => doc.is_some(),
                 Command::ShowRecent => !state.locks.recent,
                 _ => true,
             };
@@ -873,6 +878,10 @@ impl GlimtApp {
                 Command::ThemeLight => state.choices.theme == ThemePreference::Light,
                 Command::ThemeDark => state.choices.theme == ThemePreference::Dark,
                 Command::ShowRecent => state.keeps_recent(),
+                Command::Bookmark => doc.is_some_and(|d| {
+                    let page = d.view.as_ref().map(View::current_page);
+                    page.is_some_and(|p| d.marks.contains_key(&p))
+                }),
                 _ => false,
             };
             status.enabled |= u64::from(enabled) << command.tag();
@@ -912,6 +921,12 @@ impl GlimtApp {
             Command::Panel => self.toggle_panel(),
             Command::Search => self.set_panel(Some(Panel::Search)),
             Command::GoToPage => self.focus_page_input = true,
+            Command::Bookmark => {
+                let view = self.tabs.current().and_then(|d| d.view.as_ref());
+                if let Some(page) = view.map(View::current_page) {
+                    self.toggle_bookmark(page);
+                }
+            }
             Command::Help => self.help = true,
             Command::Settings => self.settings = Some(Settings::default()),
             Command::PagesAuto => set_pages(self, None),
@@ -948,6 +963,76 @@ impl GlimtApp {
         ctx.request_repaint();
     }
 
+    /// Whether bookmarks in this document are kept when it is closed.
+    fn keeps_bookmarks(&self, doc: &Document) -> bool {
+        self.store.state.keeps_bookmarks() && saved_path(doc).is_some()
+    }
+
+    fn toggle_bookmark(&mut self, page: usize) {
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
+        let name = match doc.marks.get(&page) {
+            Some(name) => {
+                doc.old_names.insert(page, name.clone());
+                None
+            }
+            None => Some(doc.old_names.remove(&page).unwrap_or_default()),
+        };
+        self.set_bookmark(page, name);
+    }
+
+    /// Adds, renames or (without a name) removes a bookmark.
+    fn set_bookmark(&mut self, page: usize, name: Option<String>) {
+        let Some(doc) = self.tabs.current() else {
+            return;
+        };
+        if let Some(path) = saved_path(doc).filter(|_| self.keeps_bookmarks(doc)) {
+            self.store.bookmark(path, page, name);
+            self.load_bookmarks();
+        } else if let Some(doc) = self.tabs.current_mut() {
+            // Until the tab is closed.
+            match name {
+                Some(name) => doc.marks.insert(page, name),
+                None => doc.marks.remove(&page),
+            };
+        }
+    }
+
+    /// Shows what is kept, in every tab.
+    fn load_bookmarks(&mut self) {
+        if !self.store.state.keeps_bookmarks() {
+            return;
+        }
+        for doc in self.tabs.iter_mut().chain(&mut self.opening) {
+            if let Some(marks) = saved_path(doc).map(|p| self.store.bookmarks(p)) {
+                doc.marks = marks;
+            }
+        }
+    }
+
+    fn bookmark_panel(&mut self, ui: &mut egui::Ui) {
+        let locked = !self.store.state.keeps_bookmarks();
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
+        let note = if locked {
+            Some(strings::BOOKMARKS_LOCKED)
+        } else {
+            let attached = saved_path(doc).is_none();
+            attached.then_some(strings::BOOKMARKS_ATTACHMENT)
+        };
+        match bookmarks::panel(ui, doc, note) {
+            Some(bookmarks::Act::Toggle(page)) => self.toggle_bookmark(page),
+            Some(bookmarks::Act::Rename(page, name))
+                if doc.marks.get(&page).is_some_and(|old| *old != name) =>
+            {
+                self.set_bookmark(page, Some(name));
+            }
+            _ => {}
+        }
+    }
+
     fn run_on_document(&mut self, command: Command) {
         let Some(doc) = self.tabs.current_mut() else {
             return;
@@ -980,6 +1065,10 @@ impl GlimtApp {
         }
         // Escape closes an open menu first.
         if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        // Or the name being typed.
+        if self.tabs.current().is_some_and(|d| d.renaming.is_some()) {
             return;
         }
         if self.tabs.current().is_some_and(|d| d.search.open) && pressed(&CLOSE) {
@@ -1183,6 +1272,8 @@ impl GlimtApp {
         // The first document gets its place before it is ready.
         if shown == Panel::Search {
             self.search_panel(ui);
+        } else if shown == Panel::Bookmarks {
+            self.bookmark_panel(ui);
         } else if let Some(doc) = self.tabs.current_mut() {
             match shown {
                 Panel::Pages => {
@@ -1192,7 +1283,7 @@ impl GlimtApp {
                     }
                 }
                 Panel::Outline => panel::outline(ui, doc),
-                Panel::Search => {}
+                Panel::Bookmarks | Panel::Search => {}
             }
         }
         if choice.is_some() && self.panel.is_some() {
@@ -1476,6 +1567,11 @@ impl GlimtApp {
                 }
                 match self.opts.smoke_panel.take().as_deref() {
                     Some("outline") => self.set_panel(Some(Panel::Outline)),
+                    Some("bookmarks") => {
+                        self.set_bookmark(0, Some("Pumpstationen".into()));
+                        self.set_bookmark(2, Some(String::new()));
+                        self.set_panel(Some(Panel::Bookmarks));
+                    }
                     Some("help") => {}
                     Some(_) => self.set_panel(Some(Panel::Pages)),
                     None => {}
@@ -1557,6 +1653,7 @@ impl GlimtApp {
             // Of the document, also while a text field has the keyboard.
             Choice::Do(Command::Copy) => doc.copy(ctx),
             Choice::Do(Command::SelectAll) => doc.select_all(),
+            Choice::Bookmark(page) => self.toggle_bookmark(page),
             Choice::Do(command) => self.run(command, ctx, frame),
         }
         ctx.request_repaint();
@@ -1676,6 +1773,9 @@ impl GlimtApp {
 
     /// Notes what is to be remembered, and saves it when it is time.
     fn remember(&mut self, ctx: &egui::Context) {
+        if self.store.poll() {
+            self.load_bookmarks();
+        }
         if let Some(doc) = self.tabs.current() {
             let path = doc.saved_at().and_then(Path::to_str);
             if let (Some(path), Some(stamp), Some(view)) = (path, doc.stamp, &doc.view) {
@@ -1873,6 +1973,7 @@ impl GlimtApp {
     fn settings_modal(&mut self, ctx: &egui::Context) {
         // The link has a dialog of its own, above this one.
         let covered = self.leaving.is_some() || self.error.is_some();
+        let bookmarks = self.store.bookmark_count();
         let Some(settings) = &mut self.settings else {
             return;
         };
@@ -1883,7 +1984,7 @@ impl GlimtApp {
             ui.set_width(crate::settings::WIDTH);
             ui.label(medium(&strings::SETTINGS, 16.0));
             ui.add_space(8.0);
-            act = settings.show(ui, &mut state.choices, locks, still);
+            act = settings.show(ui, &mut state.choices, locks, still, bookmarks);
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = ui.button(strings::CLOSE).clicked();
@@ -1909,6 +2010,10 @@ impl GlimtApp {
             Some(Act::ClearHistory) => {
                 let open = self.tabs.iter().filter_map(|d| d.saved_at()?.to_str());
                 self.store.clear_history(open);
+                self.load_bookmarks();
+                for doc in self.tabs.iter_mut() {
+                    doc.old_names.clear();
+                }
             }
             Some(Act::ReadAboutPrivacy) => {
                 self.leaving = external::Address::new(&strings::PRIVACY_PAGE).map(Leaving::Ask);
@@ -2213,7 +2318,7 @@ pub fn menu_items(
                             .on_hover_text(strings::SHOW_RECENT_HINT)
                     }
                     _ => {
-                        let mut button = egui::Button::new(text);
+                        let mut button = egui::Button::new(entry_name(command, status));
                         if let Some(shortcut) = command.shortcuts().first() {
                             button = button.shortcut_text(ui.ctx().format_shortcut(shortcut));
                         }
@@ -2225,6 +2330,15 @@ pub fn menu_items(
                 }
             }
         }
+    }
+}
+
+/// The menu bar has check marks. Other menus say what will happen.
+fn entry_name(command: Command, status: Status) -> &'static str {
+    if command == Command::Bookmark && status.is_checked(command) {
+        strings::REMOVE_BOOKMARK.get()
+    } else {
+        command.text()
     }
 }
 
@@ -2328,7 +2442,7 @@ fn flyout_items(
                 }
             }
             Item::Do(command) => {
-                let mut button = egui::Button::new(command.text()).min_size(ROW);
+                let mut button = egui::Button::new(entry_name(*command, status)).min_size(ROW);
                 if let Some(shortcut) = command.shortcuts().first() {
                     let keys = ui.ctx().format_shortcut(shortcut);
                     button = button.shortcut_text(RichText::new(keys).size(12.0));
@@ -2342,6 +2456,11 @@ fn flyout_items(
             }
         }
     }
+}
+
+/// By what a document can be known the next time. `None` for an attachment.
+fn saved_path(doc: &Document) -> Option<&str> {
+    doc.saved_at()?.to_str()
 }
 
 fn file_name(path: &str) -> String {
@@ -2466,6 +2585,7 @@ fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
         (strings::FIT_PAGE.get(), one(Command::FitPage)),
         (strings::ZOOM_ACTUAL.get(), one(Command::ActualSize)),
         (strings::FIT_WIDTH.get(), one(Command::FitWidth)),
+        (strings::BOOKMARK_PAGE.get(), one(Command::Bookmark)),
         (strings::SELECT_ALL.get(), one(Command::SelectAll)),
         (strings::COPY.get(), one(Command::Copy)),
         (strings::SETTINGS.get(), one(Command::Settings)),
@@ -3417,6 +3537,132 @@ mod tests {
         assert_eq!(h.app.panel, None);
     }
 
+    #[test]
+    fn bookmarks_are_added_named_and_removed() {
+        let file = Pages::new("bookmarks", 9);
+        let dir = Dir::new("bookmarks");
+        let mut h = Harness::with_store(vec![file.0.clone()], dir.store());
+        h.until_sharp();
+        let status = |h: &Harness| h.app.status(false, false);
+        h.command(Command::Bookmark);
+        assert!(status(&h).is_checked(Command::Bookmark));
+        h.app.tabs.current_mut().unwrap().go_to_page(4);
+        h.step(|_| {});
+        assert!(!status(&h).is_checked(Command::Bookmark));
+
+        // From the menu, on the page that is pointed at.
+        h.right_click(egui::pos2(400.0, 300.0));
+        h.click_text(&strings::ADD_BOOKMARK);
+        let marked = |h: &Harness| h.doc().marks.keys().copied().collect::<Vec<_>>();
+        assert_eq!(marked(&h), [0, 4]);
+
+        // The third icon shows them. One goes to its page.
+        h.app.set_panel(Some(Panel::Pages));
+        h.step(|_| {});
+        let button = 12.0 + (panel::WIDTH - 24.0) * 5.0 / 8.0;
+        h.click(egui::pos2(button, h.app.top.height / 2.0));
+        assert_eq!(h.app.panel, Some(Panel::Bookmarks));
+        h.click_text(&strings::page_number(1));
+        assert_eq!(h.view().current_page(), 0);
+
+        // The pencil: a name, which Escape would have left alone.
+        let rename = |h: &mut Harness, row: &str, typed: &str, end: Key| {
+            h.step(|_| {});
+            let y = h.text(row).unwrap().y;
+            h.click(egui::pos2(panel::WIDTH - 12.0 - 46.0, y));
+            for _ in 0..2 {
+                h.step(|_| {});
+            }
+            assert!(h.doc().renaming.is_some());
+            h.type_text(typed);
+            h.key(end);
+            h.step(|_| {});
+            assert!(h.doc().renaming.is_none());
+        };
+        rename(&mut h, &strings::page_number(1), " Pumpar ", Key::Enter);
+        assert_eq!(h.doc().marks[&0], "Pumpar");
+        rename(&mut h, "Pumpar", "fel", Key::Escape);
+        assert_eq!(h.doc().marks[&0], "Pumpar");
+        assert_eq!(h.app.panel, Some(Panel::Bookmarks));
+
+        // Removed by mistake: the name comes back with it.
+        h.command(Command::Bookmark);
+        assert_eq!(marked(&h), [4]);
+        h.command(Command::Bookmark);
+        assert_eq!(h.doc().marks[&0], "Pumpar");
+        // The cross.
+        h.step(|_| {});
+        let y = h.text(&strings::page_number(5)).unwrap().y;
+        h.click(egui::pos2(panel::WIDTH - 12.0 - 18.0, y));
+        assert_eq!(marked(&h), [0]);
+        eframe::App::on_exit(&mut h.app);
+        drop(h);
+
+        // There the next time, but not in the file.
+        let mut h = Harness::with_store(vec![file.0.clone()], dir.store());
+        h.until_sharp();
+        assert_eq!(h.doc().marks[&0], "Pumpar");
+        let kept = std::fs::read_to_string(dir.0.join("glimt.conf")).unwrap();
+        let line = kept.lines().find(|l| l.starts_with("bookmark ")).unwrap();
+        assert!(line.ends_with(" Pumpar") && !line.contains("bookmarks.pdf"));
+
+        // Cleared with the history, but only after a question.
+        h.command(Command::Settings);
+        h.click_text(&strings::SETTINGS_PRIVACY);
+        h.click_text(&strings::CLEAR_HISTORY);
+        assert_eq!(marked(&h), [0]);
+        h.click_text(&strings::CLEAR_ANYWAY);
+        assert!(marked(&h).is_empty() && h.app.store.bookmark_count() == 0);
+    }
+
+    #[test]
+    fn the_icons_of_the_side_panel_say_their_names() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.app.set_panel(Some(Panel::Pages));
+        for (n, name) in [
+            strings::PANEL_PAGES,
+            strings::PANEL_OUTLINE,
+            strings::BOOKMARKS,
+            strings::SEARCH,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 12.0 + (panel::WIDTH - 24.0) * (n as f32 + 0.5) / 4.0;
+            h.move_to(egui::pos2(x, h.app.top.height / 2.0));
+            let shown = (0..200).any(|_| {
+                h.step(|_| {});
+                h.text(name).is_some()
+            });
+            assert!(shown, "{}", name.get());
+        }
+    }
+
+    #[test]
+    fn some_bookmarks_last_as_long_as_the_tab() {
+        let file = Pages::new("unkept", 3);
+        let contents = std::fs::read(&file.0).unwrap();
+        let mut h = Harness::new(Vec::new());
+        let ctx = h.ctx.clone();
+        h.app.receive(attachment("Bilaga.pdf", Ok(contents)), &ctx);
+        until_tabs(&mut h, 1);
+        h.app.set_panel(Some(Panel::Bookmarks));
+        h.command(Command::Bookmark);
+        h.step(|_| {});
+        assert_eq!(h.doc().marks.len(), 1);
+        assert!(h.app.store.state.bookmarks.is_empty());
+
+        // The same where the organisation does not want them kept.
+        h.app.store.state.locks.bookmarks = true;
+        h.drop_file(file.0.clone());
+        until_tabs(&mut h, 2);
+        h.command(Command::Bookmark);
+        h.step(|_| {});
+        assert_eq!(h.doc().marks.len(), 1);
+        assert!(h.app.store.state.bookmarks.is_empty());
+    }
+
     struct Dir(PathBuf);
 
     impl Dir {
@@ -4335,15 +4581,11 @@ mod tests {
         h.step(|_| {});
         h.step(|_| {});
         let edge = h.app.panel_edge.expect("no panel");
-        let place = |h: &Harness, text: &str| {
-            let found = h.texts.iter().find(|(t, ..)| t == text);
-            found.map(|(_, at, _)| *at).expect("text not shown")
-        };
-        let search = place(&h, &strings::SEARCH);
-        assert!(search.min.y > 52.0, "{search:?}");
+        // The choice of panel begins below the row. Search is the last.
+        let search = egui::pos2(edge - 12.0 - 20.0, 52.0 + panel::HEADER / 2.0);
         assert_eq!(h.app.tabs.place(0).min.x, edge + FLOAT);
         assert!(moves(&mut h, 150.0), "above the panel");
-        h.click(search.center());
+        h.click(search);
         assert_eq!(h.app.panel, Some(Panel::Search));
         h.click(button(edge - FLOAT - icons::BUTTON));
         assert_eq!(h.app.panel, None);

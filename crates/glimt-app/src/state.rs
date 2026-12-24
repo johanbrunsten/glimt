@@ -13,6 +13,7 @@
 //! size and time of change, still matches. Only the few recent files shown
 //! when nothing is open, and the open tabs, are kept as paths.
 
+use crate::bookmarks::{self, Mark};
 use crate::language::Language;
 use crate::look::PageMode;
 use crate::panel::Panel;
@@ -20,7 +21,7 @@ use crate::policy::Locks;
 use crate::view::{Fit, Place};
 use eframe::egui::{pos2, vec2, Pos2, ThemePreference, Vec2};
 use glimt_core::FileStamp;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -32,8 +33,8 @@ const MAX_FILES: usize = 200;
 const MAX_TABS: usize = 100;
 /// Files offered when none is open.
 pub const MAX_RECENT: usize = 8;
-/// A larger file is not ours.
-const MAX_BYTES: u64 = 1024 * 1024;
+/// A larger file is not ours. Has room for all bookmarks with long names.
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const FILE_NAME: &str = "glimt.conf";
 const HISTORY_NAME: &str = "history.conf";
 const HEADER: &str = "glimt 1\n";
@@ -167,6 +168,8 @@ pub struct State {
     pub files: Vec<Read>,
     /// Paths, the latest first.
     pub recent: Vec<String>,
+    /// In the order of [`bookmarks::tidy`].
+    pub bookmarks: Vec<Mark>,
 }
 
 const THEMES: [(&str, ThemePreference); 3] = [
@@ -198,7 +201,11 @@ const CHOICES: [&str; 10] = [
     "start-panel",
 ];
 /// The search panel is not remembered, since the search is not.
-const PANELS: [(&str, Panel); 2] = [("pages", Panel::Pages), ("outline", Panel::Outline)];
+const PANELS: [(&str, Panel); 3] = [
+    ("pages", Panel::Pages),
+    ("outline", Panel::Outline),
+    ("bookmarks", Panel::Bookmarks),
+];
 const FITS: [(&str, Fit); 3] = [
     ("width", Fit::Width),
     ("page", Fit::Page),
@@ -249,6 +256,10 @@ impl State {
                     state.tabs.push(unescape(rest));
                 }
                 "read" => state.files.extend(parse_file(rest)),
+                "bookmark" | "unmarked" => {
+                    let removed = name == "unmarked";
+                    state.bookmarks.extend(Mark::parse(rest, removed));
+                }
                 "recent" if !rest.is_empty() && state.recent.len() < MAX_RECENT => {
                     let path = unescape(rest);
                     // Earlier versions noted attachments from Apple Mail.
@@ -354,6 +365,9 @@ impl State {
             write!(out, "read {:032x} {:032x} {} ", f.key, f.version, f.used)?;
             writeln!(out, "{} {:.2} {fit} {:.4}", p.page, p.offset, p.zoom)?;
         }
+        for mark in &self.bookmarks {
+            writeln!(out, "{mark}")?;
+        }
         Ok(())
     }
 
@@ -365,6 +379,11 @@ impl State {
 
     pub fn keeps_places(&self) -> bool {
         self.choices.places && !self.locks.places
+    }
+
+    /// Only the organisation can turn this off.
+    pub fn keeps_bookmarks(&self) -> bool {
+        !self.locks.bookmarks
     }
 
     pub fn reopens(&self) -> bool {
@@ -383,6 +402,11 @@ impl State {
         if !self.keeps_places() {
             self.files.clear();
         }
+        self.bookmarks.retain(|m| m.changed > cleared);
+        if !self.keeps_bookmarks() {
+            self.bookmarks.clear();
+        }
+        bookmarks::tidy(&mut self.bookmarks);
         if !self.reopens() {
             self.tabs.clear();
             self.active = 0;
@@ -413,6 +437,7 @@ impl State {
         }
         // Sorting is stable: at the same second, what is known here wins.
         self.files.extend(disk.files.iter().cloned());
+        self.bookmarks.extend(disk.bookmarks.iter().cloned());
         if disk.cleared == cleared {
             self.recent.extend(disk.recent.iter().cloned());
         }
@@ -420,6 +445,7 @@ impl State {
             self = Self {
                 files: self.files,
                 recent: self.recent,
+                bookmarks: self.bookmarks,
                 ..disk
             };
         }
@@ -659,19 +685,41 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
-fn writer(files: &Files, own: bool, mut before: Choices, states: &Receiver<State>) {
+/// The bookmarks on disk, and when the history there was last cleared.
+type Known = (u64, Vec<Mark>);
+
+/// Writes each state, or only reads if there is none. Another Glimt may have
+/// added bookmarks, so both answer with those on disk.
+fn writer(
+    files: &Files,
+    own: bool,
+    mut before: Choices,
+    states: &Receiver<Option<Box<State>>>,
+    known: &Sender<Known>,
+) {
     while let Ok(mut state) = states.recv() {
         // Only the latest matters.
         while let Ok(newer) = states.try_recv() {
-            state = newer;
+            state = newer.or(state);
         }
-        let choices = state.choices;
-        let merged = state.merged(files.read(), own, before);
-        before = choices;
-        if let Err(e) = files.write(&merged) {
-            eprintln!("glimt: {e}");
+        let mut disk = files.read();
+        if let Some(state) = state {
+            let choices = state.choices;
+            disk = state.merged(disk, own, before);
+            before = choices;
+            if let Err(e) = files.write(&disk) {
+                eprintln!("glimt: {e}");
+            }
         }
+        let _ = known.send((disk.cleared, disk.bookmarks));
     }
+}
+
+struct Writer {
+    states: Sender<Option<Box<State>>>,
+    known: Receiver<Known>,
+    /// Ends when the thread has.
+    done: Receiver<()>,
 }
 
 /// Since 1970.
@@ -686,7 +734,7 @@ pub struct Store {
     saved: State,
     sent: Option<Instant>,
     /// `None` when nothing is to be written.
-    writer: Option<(Sender<State>, Receiver<()>)>,
+    writer: Option<Writer>,
     /// Files that were open when the history was cleared. They are noted
     /// again once they have been opened again.
     unnoted: HashSet<Fingerprint>,
@@ -744,22 +792,27 @@ impl Store {
         }
         let (send, receive) = channel();
         let (finished, done) = channel::<()>();
+        let (tell, known) = channel();
         let thread = std::thread::Builder::new().name("glimt-state".into());
         let spawned = thread.spawn(move || {
-            writer(&files, own, choices, &receive);
+            writer(&files, own, choices, &receive, &tell);
             drop(finished);
         });
         if let Err(e) = &spawned {
             eprintln!("glimt: settings will not be saved: {e}");
         }
         if rewrite {
-            let _ = send.send(state.clone());
+            let _ = send.send(Some(Box::new(state.clone())));
         }
         Self {
             saved: state.clone(),
             state,
             sent: None,
-            writer: spawned.is_ok().then_some((send, done)),
+            writer: spawned.is_ok().then_some(Writer {
+                states: send,
+                known,
+                done,
+            }),
             unnoted: HashSet::new(),
         }
     }
@@ -819,21 +872,84 @@ impl Store {
     /// A file is being opened, and may be noted from now on.
     pub fn opened(&mut self, path: &str) {
         self.unnoted.remove(&file_key(path));
+        if let Some(writer) = &self.writer {
+            // It may have got bookmarks in another Glimt.
+            let _ = writer.states.send(None);
+        }
     }
 
-    /// Forgets the recent files and where the reader was in every file. Those
+    /// The pages of a file that have a bookmark, and its name.
+    pub fn bookmarks(&self, path: &str) -> BTreeMap<usize, String> {
+        let key = file_key(path);
+        let marks = self.state.bookmarks.iter().filter(|m| m.key == key);
+        let named = marks.filter_map(|m| Some((m.page, m.name.clone()?)));
+        named.collect()
+    }
+
+    pub fn bookmark_count(&self) -> usize {
+        let marks = &self.state.bookmarks;
+        marks.iter().filter(|m| m.name.is_some()).count()
+    }
+
+    /// Adds, renames or (without a name) removes the bookmark on a page. The
+    /// reader asks for it, so it is kept also right after a clearing.
+    pub fn bookmark(&mut self, path: &str, page: usize, name: Option<String>) {
+        let key = file_key(path);
+        let state = &mut self.state;
+        let same = |m: &&Mark| m.key == key && m.page == page;
+        let before = state.bookmarks.iter().find(same).map_or(0, |m| m.changed);
+        // Later than before even if the clock was set back.
+        let changed = seconds().max(state.cleared + 1).max(before + 1);
+        state.bookmarks.push(Mark {
+            key,
+            page,
+            changed,
+            name,
+        });
+        state.tidy();
+    }
+
+    /// Takes in bookmarks from other Glimts. Returns whether there were any.
+    pub fn poll(&mut self) -> bool {
+        let latest = self.writer.as_ref().and_then(|w| w.known.try_iter().last());
+        let Some((cleared, disk)) = latest else {
+            return false;
+        };
+        if !self.state.keeps_bookmarks() {
+            return false;
+        }
+        let before = &self.state.bookmarks;
+        let own = before.iter().filter(|m| m.changed > cleared);
+        let mut all: Vec<Mark> = own.chain(&disk).cloned().collect();
+        all.retain(|m| m.changed > self.state.cleared);
+        bookmarks::tidy(&mut all);
+        if all == *before {
+            return false;
+        }
+        if all == disk && self.saved.bookmarks == *before {
+            // Nothing new to write.
+            self.saved.bookmarks.clone_from(&all);
+        }
+        self.state.bookmarks = all;
+        true
+    }
+
+    /// Forgets the bookmarks, the recent files and where the reader was in every file. Those
     /// that are open now are not noted until they are opened again.
     pub fn clear_history<'a>(&mut self, open: impl Iterator<Item = &'a str>) {
         self.unnoted.extend(open.map(file_key));
-        let latest = self.state.files.iter().map(|f| f.used).max();
+        let files = self.state.files.iter().map(|f| f.used);
+        let marks = self.state.bookmarks.iter().map(|m| m.changed);
+        let latest = files.chain(marks).max();
         self.state.cleared = seconds().max(latest.unwrap_or(0));
         self.state.files.clear();
         self.state.recent.clear();
+        self.state.bookmarks.clear();
     }
 
     /// Saves changes, though not too often. Returns when to call again.
     pub fn save(&mut self) -> Option<Duration> {
-        let (writer, _) = self.writer.as_ref()?;
+        let writer = self.writer.as_ref()?;
         if self.state == self.saved {
             return None;
         }
@@ -843,19 +959,19 @@ impl Store {
         }
         self.saved = self.state.clone();
         self.sent = Some(Instant::now());
-        let _ = writer.send(self.saved.clone());
+        let _ = writer.states.send(Some(Box::new(self.saved.clone())));
         None
     }
 
     /// Saves now, and waits until it is done.
     pub fn finish(&mut self) {
-        let Some((writer, done)) = self.writer.take() else {
+        let Some(Writer { states, done, .. }) = self.writer.take() else {
             return;
         };
         if self.state != self.saved {
-            let _ = writer.send(self.state.clone());
+            let _ = states.send(Some(Box::new(self.state.clone())));
         }
-        drop(writer);
+        drop(states);
         // Ends with an error when the thread has.
         let _ = done.recv_timeout(LAST_SAVE);
     }
@@ -914,6 +1030,15 @@ mod tests {
         }
     }
 
+    fn marked(page: usize, name: Option<&str>) -> Mark {
+        Mark {
+            key: file_key("/b.pdf"),
+            page,
+            changed: 10,
+            name: name.map(str::to_owned),
+        }
+    }
+
     fn full() -> State {
         State {
             choices: Choices {
@@ -940,6 +1065,7 @@ mod tests {
             restoring: true,
             files: vec![entry("/odd %0A\n name.pdf", 20), entry("/b.pdf", 10)],
             recent: vec!["/odd %0A\n name.pdf".into(), "/b.pdf".into()],
+            bookmarks: vec![marked(3, Some("Pumpar 50 %")), marked(9, None)],
         }
     }
 
@@ -1152,6 +1278,48 @@ mod tests {
         assert_eq!((disk.files.len(), disk.recent.len()), (1, 1));
     }
 
+    /// On Windows each file opened from its folder may start a Glimt.
+    #[test]
+    fn bookmarks_from_two_windows_are_all_kept() {
+        let dir = Dir::new("bookmarks");
+        let mut first = Store::open_in(&dir.0, true);
+        first.bookmark("/a.pdf", 1, Some("ett".into()));
+        first.finish();
+        let mut first = Store::open_in(&dir.0, true);
+        let mut second = Store::open_in(&dir.0, false);
+        second.bookmark("/a.pdf", 2, Some(String::new()));
+        second.bookmark("/a.pdf", 1, None);
+        second.finish();
+        // The first learns of it when it opens the file.
+        assert_eq!(first.bookmarks("/a.pdf").len(), 1);
+        first.opened("/a.pdf");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !first.poll() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let pages = |s: &Store| s.bookmarks("/a.pdf").into_keys().collect::<Vec<_>>();
+        assert_eq!(pages(&first), [2]);
+        assert_eq!(first.save(), None);
+        assert_eq!(first.state, first.saved);
+        first.bookmark("/a.pdf", 3, Some("tre".into()));
+        first.finish();
+        assert_eq!(pages(&Store::open_in(&dir.0, true)), [2, 3]);
+
+        // Cleared in one window, they do not come back from another.
+        let mut third = Store::open_in(&dir.0, true);
+        let mut fourth = Store::open_in(&dir.0, false);
+        third.clear_history(std::iter::empty());
+        // This one is asked for afterwards.
+        third.bookmark("/b.pdf", 5, Some(String::new()));
+        third.finish();
+        fourth.state.choices.still = true;
+        fourth.finish();
+        let after = Store::open_in(&dir.0, true);
+        assert!(pages(&after).is_empty());
+        assert_eq!(after.bookmark_count(), 1);
+    }
+
     #[test]
     fn what_is_turned_off_is_not_kept() {
         let dir = Dir::new("locked");
@@ -1163,6 +1331,7 @@ mod tests {
             recent: true,
             places: true,
             reopen: true,
+            bookmarks: true,
         };
         // An organisation turns it off: what there was goes at once.
         let mut store = Store::open_files(Files::one(&dir.0), true, locks);
@@ -1172,6 +1341,7 @@ mod tests {
         store.finish();
         let disk = stored(&dir);
         assert!(disk.files.is_empty() && disk.recent.is_empty() && disk.tabs.is_empty());
+        assert!(disk.bookmarks.is_empty());
         // The reader's own choices are there if it is allowed again.
         assert_eq!(disk.choices, full().choices);
     }

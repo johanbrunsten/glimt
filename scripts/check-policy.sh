@@ -7,7 +7,7 @@
 set -euo pipefail
 B=$1
 work=$(mktemp -d)
-names="RecentFiles ReadingPositions ReopenTabs"
+names="RecentFiles ReadingPositions ReopenTabs Bookmarks"
 if [ "$(uname)" = Darwin ]; then
   id=io.github.johanbrunsten.glimt
   managed="/Library/Managed Preferences"
@@ -46,6 +46,7 @@ run() {
   {
     printf 'glimt 1\ntheme dark\nactive 0\ntab /hemlig/rapport.pdf\nrecent /hemlig/rapport.pdf\n'
     printf 'read %032x %032x 1700000000 3 0.00 width 1.0000\n' 1 2
+    printf 'bookmark %032x 4 1700000000 Hemlig\n' 1
   } > "$work/glimt.conf"
   GLIMT_CONFIG_DIR=$dir GLIMT_SMOKE_SECONDS=4 perl -e 'alarm shift; exec @ARGV' 120 \
     "$B" > "$work/run.txt" 2>&1 || { cat "$work/run.txt"; exit 1; }
@@ -54,11 +55,12 @@ run() {
 }
 run "without a policy"
 grep -q '^recent ' "$work/glimt.conf" && grep -q '^read ' "$work/glimt.conf" \
+  && grep -q '^bookmark ' "$work/glimt.conf" \
   || { echo "::error::the history was lost without a policy"; exit 1; }
 lock
 trap unlock EXIT
 run "with a policy"
-if grep -E '^(recent|read|tab) ' "$work/glimt.conf"; then
+if grep -E '^(recent|read|tab|bookmark) ' "$work/glimt.conf"; then
   echo "::error::the policy was not followed"
   exit 1
 fi

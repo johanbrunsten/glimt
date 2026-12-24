@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bookmarks;
 mod clipboard;
 mod commands;
 mod context;
@@ -76,7 +77,7 @@ Environment, for tests: GLIMT_SMOKE_SECONDS=N closes after N seconds and prints
 the files received (for testing Open With). With it:
 GLIMT_SMOKE_SCREENSHOT=FILE.bmp saves a picture of the window's contents.
 GLIMT_SMOKE_SEARCH=TEXT searches.
-GLIMT_SMOKE_PANEL=pages|outline|help|settings-general|settings-look|
+GLIMT_SMOKE_PANEL=pages|outline|bookmarks|help|settings-general|settings-look|
 settings-privacy shows the sidebar, the shortcuts or the settings.
 GLIMT_SMOKE_LOOK=light|dark|sepia|inverted chooses the appearance.
 GLIMT_SMOKE_LANGUAGE=sv|en chooses the language.

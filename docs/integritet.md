@@ -22,12 +22,13 @@ Dokument och deras text sparas aldrig. Det här sparas i små textfiler som går
 | | Windows | macOS |
 |---|---|---|
 | Det du har valt i inställningarna | `%APPDATA%\Glimt\glimt.conf` | `~/Library/Application Support/Glimt/glimt.conf` |
-| Öppna flikar och de åtta senaste filerna (sökvägar), var du var i de 200 senaste filerna, fönstrets plats och sidopanelen | `%LOCALAPPDATA%\Glimt\history.conf` | samma fil |
+| Öppna flikar och de åtta senaste filerna (sökvägar), var du var i de 200 senaste filerna, bokmärken och deras namn, fönstrets plats och sidopanelen | `%LOCALAPPDATA%\Glimt\history.conf` | samma fil |
 
 - Den första mappen på Windows kopieras till en server på en del arbetsplatser. Därför står inga dokument där. Den andra stannar på datorn. Version 0.2.1 och äldre hade allt i den första; det flyttas första gången en nyare version startas. Kopior som redan finns på en server eller i en säkerhetskopia tas inte bort av Glimt.
 - Läspositioner sparas utan filnamn, med ett kontrolltal av sökvägen. Den som redan känner till en sökväg kan räkna ut om filen har lästs.
+- Bokmärken sparas på samma sätt, utan filnamn. **Namn som du själv skriver på ett bokmärke sparas som vanlig text.** Bokmärken skrivs aldrig i PDF-filen. I en bilaga från ett mejlprogram finns de bara tills fliken stängs.
 - Senaste filer, läspositioner och återöppning av flikar stängs av var för sig i inställningarna. Det som fanns sparat tas då bort.
-- **Rensa historik** i inställningarna tar bort senaste filer och läspositioner. Dokument som är öppna då noteras först när de öppnas igen, men flikarna sparas tills du stänger dem. Tidpunkten för rensningen sparas, så att ett annat öppet Glimt-fönster inte skriver tillbaka det gamla.
+- **Rensa historik** i inställningarna tar bort senaste filer, läspositioner och alla bokmärken. Finns det bokmärken frågar Glimt först. Dokument som är öppna då noteras först när de öppnas igen, men flikarna sparas tills du stänger dem. Tidpunkten för rensningen sparas, så att ett annat öppet Glimt-fönster inte skriver tillbaka det gamla.
 - **Radera allt:** avsluta Glimt och ta bort mappen eller mapparna.
 
 En bilaga som dras från ett mejlprogram läses direkt till minnet på Windows. På macOS skriver mejlprogrammet den i en privat, tillfällig mapp, som Glimt raderar så snart filen är läst.
@@ -56,6 +57,7 @@ Värdet 0 (falskt) stänger av funktionen. Användaren ser i inställningarna at
 | `RecentFiles` | listan över senaste filer |
 | `ReadingPositions` | sparade läspositioner |
 | `ReopenTabs` | att flikar sparas och öppnas igen |
+| `Bookmarks` | att bokmärken sparas (de fungerar tills fliken stängs) |
 
 **Windows:** DWORD-värden i `HKLM\SOFTWARE\Policies\Glimt`, till exempel:
 

@@ -504,11 +504,7 @@ impl Search {
         }
         if std::mem::take(&mut self.focus) {
             field.request_focus();
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            let end = egui::text::CCursor::new(self.input.chars().count());
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), id);
+            select_all(ui.ctx(), id, &self.input);
         }
         if field.changed() {
             action = Some(Action::Changed);
@@ -631,6 +627,15 @@ pub fn link(ui: &mut egui::Ui, text: &str) -> bool {
         crate::theme::accent(visuals),
     );
     response.clicked()
+}
+
+/// Selects all of `text` in the field with this id.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let end = egui::text::CCursor::new(text.chars().count());
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
 }
 
 /// A heading in the list, as high as a row.
