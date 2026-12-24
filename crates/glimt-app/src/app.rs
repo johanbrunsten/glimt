@@ -3500,6 +3500,8 @@ mod tests {
         h.click_text(&strings::SCOPE_ALL);
         h.key(Key::Escape);
         assert!(h.app.tabs.iter().all(|d| !d.search.open));
+        // Windows does not remove a file that is open.
+        drop(h);
         std::fs::remove_file(copy).unwrap();
     }
 
