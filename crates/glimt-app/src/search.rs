@@ -244,12 +244,12 @@ impl Search {
                     (
                         Icon::Up,
                         strings::PREVIOUS_HIT,
-                        strings::SHIFT_ENTER,
+                        &strings::SHIFT_ENTER,
                         Action::Previous,
                     ),
                 ] {
-                    let button = icons::button(ui, icon, hint, false, any)
-                        .on_hover_text(strings::with_shortcut(hint, shortcut));
+                    let button = icons::button(ui, icon, &hint, false, any)
+                        .on_hover_text(strings::with_shortcut(&hint, shortcut));
                     if button.clicked() {
                         action = Some(a);
                     }

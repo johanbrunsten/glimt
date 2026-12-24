@@ -2,7 +2,7 @@
 //! macOS (`macos_open.rs`) is made from [`MENUS`]. Windows has no menu bar,
 //! but a button with [`MORE`] (D-031).
 
-use crate::strings;
+use crate::strings::{self, Text};
 use eframe::egui::{Key, KeyboardShortcut, Modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +41,9 @@ pub enum Item {
     Do(Command),
     /// The files last read.
     Recent,
-    Menu(&'static str, &'static [Item]),
+    Menu(Text, &'static [Item]),
     /// Says what the choices after it are.
-    Title(&'static str),
+    Title(Text),
     Line,
 }
 
@@ -96,7 +96,7 @@ pub const MORE: &[Item] = &[
 ];
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub const MENUS: &[(&str, &[Item])] = &[
+pub const MENUS: &[(Text, &[Item])] = &[
     (
         strings::MENU_FILE,
         &[
@@ -227,7 +227,7 @@ impl Command {
     }
 
     pub fn text(self) -> &'static str {
-        match self {
+        let text = match self {
             C::Open => strings::OPEN_BUTTON,
             C::CloseTab => strings::CLOSE_TAB,
             C::Copy => strings::MENU_COPY,
@@ -255,7 +255,8 @@ impl Command {
             C::Help => strings::HELP,
             C::Settings => strings::MENU_SETTINGS,
             C::Recent(_) => strings::OPEN_RECENT,
-        }
+        };
+        text.get()
     }
 
     /// A number for the system's menu to remember it by.

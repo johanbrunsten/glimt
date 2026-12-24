@@ -13,6 +13,7 @@
 //! size and time of change, still matches. Only the few recent files shown
 //! when nothing is open, and the open tabs, are kept as paths.
 
+use crate::language::Language;
 use crate::look::PageMode;
 use crate::panel::Panel;
 use crate::policy::Locks;
@@ -83,6 +84,8 @@ pub enum StartZoom {
 /// What the reader has chosen. Says nothing about documents.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Choices {
+    /// `None` follows the system.
+    pub language: Option<Language>,
     pub theme: ThemePreference,
     /// `None` follows the theme.
     pub pages: Option<PageMode>,
@@ -104,6 +107,7 @@ pub struct Choices {
 impl Default for Choices {
     fn default() -> Self {
         Self {
+            language: None,
             theme: ThemePreference::System,
             pages: None,
             show_recent: true,
@@ -129,6 +133,7 @@ impl Choices {
             }
         }
         Self {
+            language: pick(self.language, before.language, disk.language),
             theme: pick(self.theme, before.theme, disk.theme),
             pages: pick(self.pages, before.pages, disk.pages),
             show_recent: pick(self.show_recent, before.show_recent, disk.show_recent),
@@ -180,7 +185,8 @@ const ZOOMS: [(&str, StartZoom); 3] = [
     ("actual", StartZoom::Actual),
 ];
 /// The names of what is in [`Choices`].
-const CHOICES: [&str; 9] = [
+const CHOICES: [&str; 10] = [
+    "language",
     "theme",
     "pages",
     "recent-list",
@@ -226,6 +232,7 @@ impl State {
         for line in text.lines() {
             let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
             match name {
+                "language" => state.choices.language = Language::from_code(rest),
                 "theme" => {
                     state.choices.theme = value(&THEMES, rest).unwrap_or(state.choices.theme)
                 }
@@ -297,6 +304,7 @@ impl State {
         let start_panel = c.start_panel.map(|on| if on { "open" } else { "closed" });
         // Only what differs from the default.
         for (name, value) in [
+            ("language", c.language.map(Language::code)),
             ("recent-list", (!c.show_recent).then_some("off")),
             ("places", (!c.places).then_some("off")),
             ("reopen", (!c.reopen).then_some("off")),
@@ -909,6 +917,7 @@ mod tests {
     fn full() -> State {
         State {
             choices: Choices {
+                language: Some(Language::English),
                 theme: ThemePreference::Dark,
                 pages: Some(PageMode::Sepia),
                 share: true,
@@ -1015,7 +1024,7 @@ mod tests {
         let mut store = Store::open_files(files.clone(), true, Locks::default());
         assert_eq!(store.state, full());
         store.finish();
-        assert_eq!(choices(), "glimt 1\ntheme dark\npages sepia\nshare-copied on\nmotion less\nstart-zoom actual\nstart-panel closed\n");
+        assert_eq!(choices(), "glimt 1\ntheme dark\npages sepia\nlanguage en\nshare-copied on\nmotion less\nstart-zoom actual\nstart-panel closed\n");
         assert!(!files.misplaced());
         assert_eq!(files.read(), full());
 

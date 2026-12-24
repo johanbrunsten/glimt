@@ -1,5 +1,7 @@
 # Integritet
 
+*[In English](privacy.md)*
+
 Gäller från version 0.3. Glimt är gjort för att kunna läsa känsliga dokument.
 
 **Glimt skickar ingenting.** Inga dokument, ingen text, inga filnamn och ingen statistik. Det finns inga konton, ingen molntjänst och ingen automatisk uppdateringskontroll.

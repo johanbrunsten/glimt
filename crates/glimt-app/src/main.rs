@@ -15,6 +15,7 @@ mod external;
 mod fonts;
 mod gpu;
 mod icons;
+mod language;
 mod look;
 #[cfg(target_os = "macos")]
 mod macos_open;
@@ -53,36 +54,37 @@ pub fn phase(name: &str) {
 }
 
 const USAGE: &str = "\
-glimt [FIL.pdf ...]
+glimt [FILE.pdf ...]
 
-  --version                 Visa version
-  --selftest                Rendera en inbäddad test-PDF och avsluta
-  --exit-after-first-frame  Avsluta direkt efter första bildrutan (mätning)
-  --measure-open N          Öppna filen N gånger i samma fönster, skriv ut
-                            tiden till första sidan och avsluta
-  --measure-tabs            Byt flik 30 gånger bland filerna, skriv ut tider
-  --measure-scroll          Scrolla, zooma och hoppa i filen automatiskt,
-                            skriv ut bildfrekvens och väntetider och avsluta
-  --measure-search TEXT     Sök i filen utan fönster, skriv ut tiderna för
-                            textutdrag, första träff och sökning och avsluta
-  --software                Tvinga programvarurendering (WARP på Windows)
-  --probe-gpu               Mät wgpu-initiering utan fönster och avsluta
-  --help                    Visa denna hjälp
+  --version                 Show the version
+  --selftest                Render an embedded test PDF and exit
+  --exit-after-first-frame  Exit right after the first frame (measurement)
+  --measure-open N          Open the file N times in the same window, print the
+                            time to the first page and exit
+  --measure-tabs            Switch tabs 30 times among the files, print times
+  --measure-scroll          Scroll, zoom and jump in the file automatically,
+                            print frame rate and waiting times and exit
+  --measure-search TEXT     Search the file without a window, print the times
+                            for text extraction, first match and search, exit
+  --software                Force software rendering (WARP on Windows)
+  --probe-gpu               Measure wgpu startup without a window and exit
+  --help                    Show this help
 
-Miljövariabel GLIMT_SMOKE_SECONDS=N: stäng efter N sekunder och skriv ut
-mottagna filer (för test av Öppna med). GLIMT_SMOKE_SCREENSHOT=FIL.bmp sparar
-dessutom en bild av fönstrets innehåll, och GLIMT_SMOKE_SEARCH=TEXT söker.
-GLIMT_SMOKE_PANEL=pages|outline|help visar sidopanelen eller hjälpen, och
-GLIMT_SMOKE_LOOK=light|dark|sepia|inverted väljer utseende.
-GLIMT_SMOKE_MENU=more|look öppnar en meny som på Windows, även på macOS
-(då visas även översta raden som på Windows), och
-GLIMT_SMOKE_MENU=key:b trycker Cmd+B genom systemets menyrad (macOS), och
-GLIMT_SMOKE_MENU=click:X,Y klickar i fönstret, som det ser ut på Windows, och
-GLIMT_SMOKE_MENU=mouse:X,Y klickar genom AppKit (macOS). Med fullscreen
-fyller fönstret skärmen.
-GLIMT_SMOKE_DROP=FIL släpper filen på fönstret så som ett mejlprogram gör
+Environment, for tests: GLIMT_SMOKE_SECONDS=N closes after N seconds and prints
+the files received (for testing Open With). With it:
+GLIMT_SMOKE_SCREENSHOT=FILE.bmp saves a picture of the window's contents.
+GLIMT_SMOKE_SEARCH=TEXT searches.
+GLIMT_SMOKE_PANEL=pages|outline|help|settings-general|settings-look|
+settings-privacy shows the sidebar, the shortcuts or the settings.
+GLIMT_SMOKE_LOOK=light|dark|sepia|inverted chooses the appearance.
+GLIMT_SMOKE_LANGUAGE=sv|en chooses the language.
+GLIMT_SMOKE_MENU=more|look opens a menu as on Windows, also on macOS (where the
+top row is then shown as on Windows), key:b presses Cmd+B through the system's
+menu bar (macOS), click:X,Y clicks in the window as it looks on Windows,
+mouse:X,Y clicks through AppKit (macOS), and fullscreen fills the screen.
+GLIMT_SMOKE_DROP=FILE drops the file on the window as a mail program does
 (macOS).
-GLIMT_CONFIG_DIR=MAPP använder inställningarna i en annan mapp.";
+GLIMT_CONFIG_DIR=FOLDER uses the settings in another folder.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -114,29 +116,29 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                 let n = args.next().and_then(|n| n.to_str()?.parse().ok());
                 match n {
                     Some(n) if n > 0 => out.measure_open = Some(n),
-                    _ => return Err("--measure-open kräver ett antal".into()),
+                    _ => return Err("--measure-open needs a number".into()),
                 }
             }
             Some("--measure-search") => {
                 let text = args.next().and_then(|t| t.into_string().ok());
-                out.measure_search = Some(text.ok_or("--measure-search kräver en text")?);
+                out.measure_search = Some(text.ok_or("--measure-search needs a text")?);
             }
             Some("--measure-scroll") => out.measure_scroll = true,
             Some("--measure-tabs") => out.measure_tabs = true,
             // macOS passes -psn_* when launched from Finder on old systems.
             Some(s) if s.starts_with("-psn_") => {}
-            Some(s) if s.starts_with('-') => return Err(format!("okänd flagga: {s}")),
+            Some(s) if s.starts_with('-') => return Err(format!("unknown option: {s}")),
             _ => out.files.push(PathBuf::from(arg)),
         }
     }
     if out.measure_open.is_some() && out.files.is_empty() {
-        return Err("--measure-open kräver en fil".into());
+        return Err("--measure-open needs a file".into());
     }
     if out.measure_search.is_some() && out.files.is_empty() {
-        return Err("--measure-search kräver en fil".into());
+        return Err("--measure-search needs a file".into());
     }
     if out.measure_scroll && out.files.is_empty() {
-        return Err("--measure-scroll kräver en fil".into());
+        return Err("--measure-scroll needs a file".into());
     }
     Ok(out)
 }
@@ -207,7 +209,7 @@ fn run() -> i32 {
     match run_gui(started, args) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("glimt: kunde inte starta fönstret: {e}");
+            eprintln!("glimt: could not open the window: {e}");
             1
         }
     }
@@ -228,9 +230,6 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         if let Err(e) = macos_open::install() {
             // Not fatal: argv and drag-and-drop onto the window still work.
             eprintln!("glimt: could not hook Apple Events: {e}");
-        }
-        if let Err(e) = macos_open::install_menu() {
-            eprintln!("glimt: no menu bar: {e}");
         }
     }
 
@@ -255,7 +254,15 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         // Also where nothing is read or saved, so that it can be looked at.
         store.state.locks = policy::locks();
     }
+    if let Ok(code) = std::env::var("GLIMT_SMOKE_LANGUAGE") {
+        store.state.choices.language = language::Language::from_code(&code);
+    }
+    language::choose(store.state.choices.language);
     phase("settings_read");
+    #[cfg(target_os = "macos")]
+    if let Err(e) = macos_open::install_menu() {
+        eprintln!("glimt: no menu bar: {e}");
+    }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(strings::APP_NAME)
         .with_icon(window_icon())

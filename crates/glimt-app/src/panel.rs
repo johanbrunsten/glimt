@@ -2,7 +2,8 @@
 
 use crate::document::Document;
 use crate::look::Look;
-use crate::{icons, strings, theme};
+use crate::strings::{self, Text};
+use crate::{icons, theme};
 use eframe::egui::{
     self, pos2, scroll_area::ScrollAreaOutput, text::LayoutJob, vec2, Align2, Color32, FontId,
     Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextFormat,
@@ -47,7 +48,7 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
 }
 
 /// A row of names, of which one is chosen. Returns the new one.
-pub fn segments(ui: &mut egui::Ui, names: &[&str], shown: usize) -> Option<usize> {
+pub fn segments(ui: &mut egui::Ui, names: &[Text], shown: usize) -> Option<usize> {
     let mut choice = None;
     let size = vec2(ui.available_width(), HEADER);
     let (row, _) = ui.allocate_exact_size(size, Sense::empty());
@@ -364,7 +365,7 @@ fn entry(ui: &mut egui::Ui, outline: &Outline, number: usize, current: bool) -> 
     let size = vec2(ui.available_width(), OUTLINE_ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = if item.title.trim().is_empty() {
-        strings::UNTITLED
+        strings::UNTITLED.get()
     } else {
         item.title.trim()
     };
