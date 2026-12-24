@@ -95,6 +95,17 @@ pub const MORE: &[Item] = &[
     Do(C::Help),
 ];
 
+/// The menu of a right click (`context.rs`): on selected text, and on the page.
+pub const SELECTED: &[Item] = &[Do(C::Copy)];
+pub const PAGE: &[Item] = &[
+    Do(C::SelectAll),
+    Line,
+    Do(C::FitWidth),
+    Do(C::FitPage),
+    Line,
+    Do(C::GoToPage),
+];
+
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub const MENUS: &[(Text, &[Item])] = &[
     (

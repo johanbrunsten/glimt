@@ -5,6 +5,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Nytt
+- Högerklick i dokumentet öppnar en meny (på macOS även Ctrl+klick). På markerad text går det att kopiera eller söka efter markeringen, på en länk att öppna den eller kopiera adressen, och på sidan att markera all text, anpassa bredd eller sida och gå till en sida.
 - Sökning i alla flikar: välj **Alla flikar** under sökfältet när flera dokument är öppna. Träffarna visas per dokument, och ett klick eller Enter byter till rätt flik och sida. Dokument utan text, till exempel skannade, räknas upp.
 - Sökningen visar även liknande träffar: ord i andra former ("ledningar" hittar "ledningen"), felstavade ord, ord utan prickar och ringar, och flera ord i valfri ordning nära varandra. De ligger i en egen grupp efter de exakta träffarna och har en tunn ram på sidan. "Hela ord" stänger av gissningarna.
 - Glimt finns på engelska. Språket följer systemet och går att byta i inställningarna. Är systemet inställt på ett annat språk än svenska eller engelska visas engelska.

@@ -575,3 +575,16 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Dokument utan text räknas upp under antalet.** Annars skulle en skannad ritning se ut att vara genomsökt utan träff.
 
 **Mätt** (M1 Pro, release, tio flikar med 1 000 sidor var, i testmiljön utan fönster, median av 8): 34–49 ms från sökord till att alla flikar är genomsökta. Textinläsningen av alla 10 000 sidor tog 11,5 s och görs en gång, i bakgrunden.
+
+## D-038 Kontextmeny i dokumentet (2026-12-24)
+
+**Underlag:** `roadmap.md`, tillagd på användarens begäran.
+
+- **Innehållet beror på vad som ligger under pekaren:** markerad text, en länk, annars sidan. Ligger en länk i markerad text visas båda. Är något markerat på ett annat ställe finns "Kopiera" även i sidans meny, så att man inte måste träffa texten.
+- **Högerklick ändrar aldrig markeringen.** Ett klick utanför menyn stänger bara den, och Esc stänger menyn före sökningen och markeringen. Sidan rullar inte medan menyn är öppen.
+- **En länk öppnas på samma sätt som vid klick,** alltså efter frågan med hela adressen. En kopierad adress har inga osynliga tecken (`external::Address`). Kopiering följer valet om delning mellan enheter (D-033, D-034).
+- **"Sök efter markeringen"** gäller högst 100 tecken på en sida, eftersom träffar aldrig går över en sidgräns. Annars är raden grå. Avstavning i radslut tas bort.
+- **Ctrl+klick på macOS** kommer från systemet som ett vanligt klick och tolkas i `document.rs`.
+- Menyn ligger i `context.rs` och använder samma rader och utseende som övriga menyer.
+
+**Kontroll:** `GLIMT_SMOKE_MENU=right:X,Y` högerklickar i prov, och `selected:X,Y` markerar all text först. CI sparar bilder från Windows.

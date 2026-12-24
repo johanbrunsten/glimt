@@ -261,6 +261,8 @@ jobs:
           picture more-dark dark more $D
           picture look-light light look $D
           picture start light more
+          picture context-page light right:500,350 $D
+          picture context-text dark selected:200,320 $D
           GLIMT_SMOKE_PANEL=pages picture panel light more $D
           # The settings in both languages, where the texts are longest.
           for language in sv en; do

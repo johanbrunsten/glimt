@@ -4,7 +4,7 @@
 use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
 use crate::search::{Action, Mark, Search};
-use crate::selection::{Drag, Selection, Unit};
+use crate::selection::{as_query, Drag, Selection, Unit};
 use crate::state::StartZoom;
 use crate::state::{file_version, Fingerprint};
 use crate::strings;
@@ -102,6 +102,16 @@ struct Press {
     /// Clicks in a row, this one included.
     clicks: usize,
     moved: bool,
+}
+
+/// What is under a right click on the pages.
+pub struct Spot {
+    pub at: egui::Pos2,
+    pub link: Option<Target>,
+    /// It is on selected text.
+    pub selected: bool,
+    /// That text, if it is short enough to search for.
+    pub query: Option<String>,
 }
 
 pub struct Document {
@@ -490,7 +500,7 @@ impl Document {
         }
     }
 
-    fn follow(&mut self, target: Target) {
+    pub fn follow(&mut self, target: Target) {
         match target {
             Target::Page { page, y: None } => self.go_to_page(page),
             Target::Page { page, y: Some(y) } => {
@@ -553,17 +563,52 @@ impl Document {
         links.iter().rev().find(|l| l.contains(point))
     }
 
+    /// Where the pages were clicked with the right button, if they were.
+    pub fn right_click(&self, ui: &egui::Ui, area: Rect) -> Option<Spot> {
+        let response = pages(ui, area);
+        let clicked =
+            response.secondary_clicked() || response.clicked() && ui.input(is_right_click);
+        let at = response.interact_pointer_pos().filter(|_| clicked)?;
+        let place = self.view.as_ref()?.page_point(at - area.min);
+        let selected = self.is_selected(place);
+        Some(Spot {
+            at,
+            link: self.link_at(place).map(|l| l.action.clone()),
+            selected,
+            query: self.selected_text().filter(|_| selected),
+        })
+    }
+
+    fn is_selected(&self, (page, (x, y)): (usize, (f32, f32))) -> bool {
+        let range = self.selection.and_then(|s| s.on_page(page));
+        let (Some(range), Some(text)) = (range, self.texts.get(page)) else {
+            return false;
+        };
+        text.quads(range).iter().any(|quad| {
+            let (left, top, right, bottom) = quad.bounds();
+            // Between two lines is also on them.
+            let slack = (bottom - top).min(right - left) * 0.4;
+            (left - slack..=right + slack).contains(&x)
+                && (top - slack..=bottom + slack).contains(&y)
+        })
+    }
+
+    /// The selected text as a query. Matches are never on two pages.
+    fn selected_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        let page = *selection.pages().start();
+        if *selection.pages().end() != page {
+            return None;
+        }
+        as_query(selection.part(page, &self.texts.get(page)?.text))
+    }
+
     /// Selecting text and following links with the pointer.
     fn point(&mut self, ui: &mut egui::Ui, area: Rect) {
-        // Not focusable with Tab: the keys that scroll work anyway.
-        let response = ui.interact(
-            area,
-            ui.scope_id().with("pages"),
-            Sense::CLICK | Sense::DRAG,
-        );
+        let response = pages(ui, area);
         let (pressed, at, shift, time, dt) = ui.input(|i| {
             (
-                i.pointer.primary_pressed(),
+                i.pointer.primary_pressed() && !is_right_click(i),
                 i.pointer.latest_pos(),
                 i.modifiers.shift,
                 i.time,
@@ -1174,6 +1219,18 @@ impl Document {
             painter.add(Shape::convex_polygon(points, fill, stroke));
         }
     }
+}
+
+/// Where the pages take clicks.
+fn pages(ui: &egui::Ui, area: Rect) -> egui::Response {
+    // Not focusable with Tab: the keys that scroll work anyway.
+    let id = ui.scope_id().with("pages");
+    ui.interact(area, id, Sense::CLICK | Sense::DRAG)
+}
+
+/// On macOS a click with Ctrl held is one with the right button.
+fn is_right_click(input: &egui::InputState) -> bool {
+    cfg!(target_os = "macos") && input.modifiers.ctrl
 }
 
 /// The page's rectangle on screen. Starts on a whole physical pixel, given

@@ -139,6 +139,29 @@ impl Selection {
     }
 }
 
+/// Longer selections are not searched for.
+const LONGEST_QUERY: usize = 100;
+
+/// Selected text as something to search for: on one line, and without the
+/// hyphens that only divide words between lines.
+pub fn as_query(selected: &str) -> Option<String> {
+    let mut query = String::new();
+    for line in selected.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let divided = query.strip_suffix(['-', '\u{ad}', '\u{2010}']);
+        let divided = divided.filter(|q| q.ends_with(char::is_alphabetic));
+        match divided.map(str::len) {
+            Some(len) if line.starts_with(char::is_lowercase) => query.truncate(len),
+            _ if query.is_empty() => {}
+            _ => query.push(' '),
+        }
+        query.push_str(line);
+        if query.chars().count() > LONGEST_QUERY {
+            return None;
+        }
+    }
+    crate::search::is_query(&query).then_some(query)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +219,17 @@ mod tests {
         assert_eq!(s.part(2, &text), "et");
         assert_eq!(s.part(3, &text), "");
         assert_eq!(Selection::all(3).part(2, &text), "ett två\n");
+    }
+
+    #[test]
+    fn selected_text_becomes_a_query() {
+        let query = |s| as_query(s).unwrap_or_default();
+        assert_eq!(query(" pump \n"), "pump");
+        assert_eq!(query("två\nrader"), "två rader");
+        assert_eq!(query("avlopps-\nvatten"), "avloppsvatten");
+        assert_eq!(query("DN-\n200"), "DN- 200");
+        assert_eq!(as_query(" \n"), None);
+        assert_eq!(as_query(&"ord ".repeat(40)), None);
     }
 
     #[test]

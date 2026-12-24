@@ -8,6 +8,7 @@
 mod app;
 mod clipboard;
 mod commands;
+mod context;
 mod dialog;
 mod document;
 mod drops;
