@@ -45,6 +45,7 @@ Visas även i Glimt med **F1** eller **Hjälp → Kortkommandon**.
 | Visa / dölj sidopanelen | Cmd+B | Ctrl+B |
 | Markera ord / rad / allt | dubbelklick / trippelklick / Cmd+A | dubbelklick / trippelklick / Ctrl+A |
 | Kopiera | Cmd+C | Ctrl+C |
+| Meny för markerad text, länk eller sida (från 0.3) | högerklick, Ctrl+klick | högerklick |
 | Sök / stäng sökningen | Cmd+F / Esc | Ctrl+F / Esc |
 | Nästa / föregående träff | Enter / Skift+Enter, Cmd+G / Cmd+Skift+G | Enter / Skift+Enter, F3 / Skift+F3 |
 | Gå till sida | Cmd+Option+G | Ctrl+G |

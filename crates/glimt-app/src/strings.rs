@@ -436,6 +436,20 @@ pub const NO_TEXT: Text = text(
     "The document has no text to search.",
 );
 
+/// In the menu of a right click on a link.
+pub const FOLLOW_LINK: Text = text("Öppna länken", "Open link");
+pub const COPY_LINK: Text = text("Kopiera länkadressen", "Copy link address");
+/// In the menu of a right click on selected text.
+pub const SEARCH_SELECTED: Text = text("Sök efter markeringen", "Search for selection");
+
+pub fn go_to_page(page: usize) -> String {
+    if english() {
+        format!("Go to page {page}")
+    } else {
+        format!("Gå till sidan {page}")
+    }
+}
+
 pub fn page_number(page: usize) -> String {
     format!("{PAGE} {page}")
 }

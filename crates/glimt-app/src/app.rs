@@ -3,6 +3,7 @@
 
 use crate::clipboard::Clipboard;
 use crate::commands::{self, Command, Item, Status};
+use crate::context::{Choice, Context};
 use crate::dialog::FileDialog;
 use crate::document::Document;
 use crate::drops::Incoming;
@@ -187,6 +188,8 @@ pub struct GlimtApp {
     title_fill: Option<egui::Color32>,
     /// The list of all documents was open in the last frame.
     listing: bool,
+    /// The menu of a right click on the pages.
+    context: Option<Context>,
     /// A smoke test has pressed or dropped what it was to.
     rehearsed: bool,
     /// Keys to pretend were pressed, from a menu to a text field.
@@ -272,6 +275,7 @@ impl GlimtApp {
             #[cfg(windows)]
             title_fill: None,
             listing: false,
+            context: None,
             rehearsed: false,
             fluent: cfg!(not(target_os = "macos"))
                 || opts
@@ -400,6 +404,7 @@ impl GlimtApp {
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
         self.page_input = None;
+        self.context = None;
         self.painted_in_frame = None;
         self.sync_search();
         if let Some(doc) = self.tabs.current_mut() {
@@ -790,6 +795,16 @@ impl GlimtApp {
         if what == "fullscreen" {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
+        // On selected text, or on what is there.
+        let selected = what.strip_prefix("selected:");
+        if let (Some(_), Some(doc)) = (selected, self.tabs.current_mut()) {
+            doc.select_all();
+        }
+        let (what, clicked) = match selected.or(what.strip_prefix("right:")) {
+            Some(at) => (format!("click:{at}"), egui::PointerButton::Secondary),
+            None => (what.to_owned(), egui::PointerButton::Primary),
+        };
+        let what = what.as_str();
         let at = what
             .strip_prefix("click:")
             .and_then(|at| at.split_once(','))
@@ -813,7 +828,7 @@ impl GlimtApp {
             for pressed in [true, false] {
                 self.inject.push(egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button: clicked,
                     pressed,
                     modifiers: Modifiers::NONE,
                 });
@@ -962,6 +977,10 @@ impl GlimtApp {
             if !elsewhere && status.is_enabled(command) && command.shortcuts().iter().any(pressed) {
                 self.run(command, ctx, frame);
             }
+        }
+        // Escape closes an open menu first.
+        if egui::Popup::is_any_open(ctx) {
+            return;
         }
         if self.tabs.current().is_some_and(|d| d.search.open) && pressed(&CLOSE) {
             self.close_search();
@@ -1483,7 +1502,10 @@ impl GlimtApp {
                 }
                 ctx.request_repaint();
             } else {
-                doc.interact(ui, area, !modal_open);
+                if let Some(spot) = doc.right_click(ui, area).filter(|_| !modal_open) {
+                    self.context = Some(Context::new(spot, self.frames));
+                }
+                doc.interact(ui, area, !modal_open && self.context.is_none());
             }
             doc.update(&ctx, area);
             doc.paint(ui, area, &self.look);
@@ -1504,7 +1526,40 @@ impl GlimtApp {
             }
         }
 
+        self.context_menu(ui, frame, modal_open);
         self.mark_drop(ui, area);
+    }
+
+    fn context_menu(&mut self, ui: &egui::Ui, frame: &eframe::Frame, modal_open: bool) {
+        let status = self.status(modal_open, false);
+        let Some(menu) = self.context.as_mut().filter(|_| !modal_open) else {
+            self.context = None;
+            return;
+        };
+        let (choice, open) = menu.show(ui, status, self.fluent);
+        if !open {
+            self.context = None;
+        }
+        let ctx = ui.ctx();
+        let (Some(choice), Some(doc)) = (choice, self.tabs.current_mut()) else {
+            return;
+        };
+        match choice {
+            Choice::Follow(target) => doc.follow(target),
+            Choice::CopyLink(address) => ctx.copy_text(address),
+            Choice::Search(text) => {
+                self.set_panel(Some(Panel::Search));
+                if let Some(doc) = self.tabs.current_mut() {
+                    doc.search.input = text;
+                }
+                self.search_action(Action::Changed, ctx);
+            }
+            // Of the document, also while a text field has the keyboard.
+            Choice::Do(Command::Copy) => doc.copy(ctx),
+            Choice::Do(Command::SelectAll) => doc.select_all(),
+            Choice::Do(command) => self.run(command, ctx, frame),
+        }
+        ctx.request_repaint();
     }
 
     /// What is shown when no file is open.
@@ -2098,7 +2153,7 @@ fn command_button(
 }
 
 /// Shows the entries of a menu.
-fn menu_items(
+pub fn menu_items(
     ui: &mut egui::Ui,
     items: &[Item],
     status: Status,
@@ -2173,6 +2228,9 @@ fn menu_items(
     }
 }
 
+/// At least this large.
+pub const FLYOUT_ROW: egui::Vec2 = egui::vec2(0.0, 30.0);
+
 /// The same in the style of Windows 11 (`theme::flyout`).
 fn flyout_items(
     ui: &mut egui::Ui,
@@ -2181,7 +2239,7 @@ fn flyout_items(
     recent: &[String],
     chosen: &mut Option<Command>,
 ) {
-    const ROW: egui::Vec2 = egui::vec2(0.0, 30.0);
+    const ROW: egui::Vec2 = FLYOUT_ROW;
     const MARK: f32 = 16.0;
     let choice = |command: Command| {
         commands::LOOK
@@ -2917,8 +2975,12 @@ mod tests {
 
         /// Presses Ctrl/Cmd+C and returns what is put on the clipboard.
         fn copied(&mut self) -> Option<String> {
+            self.copied_after(egui::Event::Copy)
+        }
+
+        fn copied_after(&mut self, event: egui::Event) -> Option<String> {
             let deadline = Instant::now() + Duration::from_secs(10);
-            let mut events = vec![egui::Event::Copy];
+            let mut events = vec![event];
             while Instant::now() < deadline {
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
@@ -3143,6 +3205,154 @@ mod tests {
 
     fn has_links(app: &GlimtApp) -> bool {
         app.tabs.current().is_some_and(|d| d.link_count(0) == 2)
+    }
+
+    impl Harness {
+        fn right_click(&mut self, at: egui::Pos2) {
+            self.step(|i| i.events.push(egui::Event::PointerMoved(at)));
+            for pressed in [true, false] {
+                self.step(|i| {
+                    i.events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                });
+            }
+            for _ in 0..3 {
+                self.step(|_| {});
+            }
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_selected_text() {
+        for fluent in [false, true] {
+            let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+            h.app.fluent = fluent;
+            until_tabs(&mut h, 1);
+            h.until("text", text_known);
+            let ((l, t, r, b), _) = h.doc().first_line(0).unwrap();
+            let word = h.on_screen(0, (l + 5.0, (t + b) / 2.0));
+            let beside = h.on_screen(0, (r + 100.0, (t + b) / 2.0));
+
+            // On the page: nothing to copy, and no link.
+            h.right_click(beside);
+            assert!(h.text(&strings::SELECT_ALL).is_some());
+            assert!(h.text(&strings::MENU_COPY).is_none());
+            // A click elsewhere only closes it.
+            h.click(word);
+            h.step(|_| {});
+            assert!(h.app.context.is_none() && !egui::Popup::is_any_open(&h.ctx));
+            assert_eq!(h.doc().selection, None);
+            std::thread::sleep(Duration::from_millis(500));
+
+            h.click(word);
+            h.click(word);
+            let selection = h.doc().selection;
+            assert!(selection.is_some());
+            h.right_click(word);
+            assert_eq!(h.doc().selection, selection);
+            assert!(h.text(&strings::SELECT_ALL).is_none());
+            // Escape closes the menu, not the selection.
+            h.key(Key::Escape);
+            h.step(|_| {});
+            assert!(h.app.context.is_none());
+            assert_eq!(h.doc().selection, selection);
+
+            // Beside the text it can still be copied. A second click moves
+            // the menu.
+            h.right_click(beside);
+            assert!(h.text(&strings::MENU_COPY).is_some());
+            h.right_click(word);
+            assert!(h.text(&strings::SELECT_ALL).is_none());
+            h.click_text(&strings::SEARCH_SELECTED);
+            assert!(h.app.context.is_none());
+            assert_eq!(h.app.panel, Some(Panel::Search));
+            h.until("hits", searched);
+            assert_eq!(h.doc().search.input, "Avloppsvatten");
+            assert_eq!(h.doc().search.position().1, 6);
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_the_page() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until_sharp();
+        let at = egui::pos2(400.0, 400.0);
+        h.right_click(at);
+        // The page stays where it is under an open menu.
+        let y = h.view().y();
+        h.key(Key::PageDown);
+        h.step(|_| {});
+        assert_eq!(h.view().y(), y);
+        h.click_text(&strings::FIT_PAGE);
+        assert_eq!(h.view().fit(), Fit::Page);
+        // Of the document, also while the search field has the keyboard.
+        h.command(Command::Search);
+        h.step(|_| {});
+        h.right_click(at);
+        h.click_text(&strings::SELECT_ALL);
+        assert!(h.doc().selection.is_some());
+        // Another tab does not inherit the menu.
+        h.right_click(at);
+        assert!(h.app.context.is_some());
+        h.drop_file(plain());
+        until_tabs(&mut h, 2);
+        assert!(h.app.context.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ctrl_and_a_click_is_a_right_click() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        until_tabs(&mut h, 1);
+        h.shortcut(Modifiers::COMMAND, Key::A);
+        let selection = h.doc().selection;
+        let at = egui::pos2(400.0, 400.0);
+        h.move_to(at);
+        for pressed in [true, false] {
+            h.step(|i| {
+                i.events
+                    .push(egui::Event::ModifiersChanged(Modifiers::CTRL));
+                i.events.push(button(at, pressed, Modifiers::CTRL));
+            });
+        }
+        assert!(h.app.context.is_some());
+        assert_eq!(h.doc().selection, selection);
+    }
+
+    #[test]
+    fn a_right_click_on_links() {
+        let file = linked("menu", "https://example.com/sida");
+        let mut h = Harness::new(vec![file.0.clone()]);
+        until_tabs(&mut h, 1);
+        h.until("links", has_links);
+        let outside = h.on_screen(0, (350.0, 120.0));
+        h.right_click(outside);
+        assert!(h.app.leaving.is_none() && h.text(&strings::COPY_LINK).is_some());
+        assert!(h.text(&strings::FIT_PAGE).is_none());
+        // Asks first, like a click.
+        h.click_text(&strings::FOLLOW_LINK);
+        assert!(matches!(&h.app.leaving, Some(Leaving::Ask(_))));
+        h.step(|_| {});
+        h.key(Key::Escape);
+        h.step(|_| {});
+
+        h.right_click(outside);
+        let at = h.text(&strings::COPY_LINK).unwrap();
+        h.press(at);
+        let release = button(at, false, Modifiers::NONE);
+        assert_eq!(
+            h.copied_after(release).as_deref(),
+            Some("https://example.com/sida")
+        );
+
+        h.right_click(h.on_screen(0, (150.0, 120.0)));
+        assert!(h.text(&strings::COPY_LINK).is_none());
+        h.click_text(&strings::go_to_page(2));
+        assert_eq!(h.view().current_page(), 1);
     }
 
     #[test]
