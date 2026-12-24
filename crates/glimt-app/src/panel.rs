@@ -1,7 +1,8 @@
-//! The side panel: thumbnails, table of contents and search.
+//! The side panel: thumbnails, table of contents, bookmarks and search.
 
 use crate::document::Document;
-use crate::look::Look;
+use crate::icons::Icon;
+use crate::look::{Look, PageMode};
 use crate::strings::{self, Text};
 use crate::{icons, theme};
 use eframe::egui::{
@@ -15,6 +16,7 @@ use std::collections::HashSet;
 pub enum Panel {
     Pages,
     Outline,
+    Bookmarks,
     Search,
 }
 
@@ -37,18 +39,31 @@ pub fn allowed_width(width: f32, window: f32) -> f32 {
 
 /// Shows the choice of panel. Returns the new one.
 pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
-    const PANELS: [Panel; 3] = [Panel::Pages, Panel::Outline, Panel::Search];
+    const PANELS: [Panel; 4] = [
+        Panel::Pages,
+        Panel::Outline,
+        Panel::Bookmarks,
+        Panel::Search,
+    ];
     let names = [
         strings::PANEL_PAGES,
         strings::PANEL_OUTLINE,
+        strings::BOOKMARKS,
         strings::SEARCH,
     ];
+    // Four names do not fit. They show when pointed at.
+    let icons = [Icon::Pages, Icon::Outline, Icon::Bookmark, Icon::Search];
     let place = PANELS.iter().position(|p| *p == shown).unwrap_or(0);
-    segments(ui, &names, place).map(|n| PANELS[n])
+    choose(ui, &names, &icons, place).map(|n| PANELS[n])
 }
 
 /// A row of names, of which one is chosen. Returns the new one.
 pub fn segments(ui: &mut egui::Ui, names: &[Text], shown: usize) -> Option<usize> {
+    choose(ui, names, &[], shown)
+}
+
+/// Shows `icons` instead of the names, if there are any.
+fn choose(ui: &mut egui::Ui, names: &[Text], icons: &[Icon], shown: usize) -> Option<usize> {
     let mut choice = None;
     let size = vec2(ui.available_width(), HEADER);
     let (row, _) = ui.allocate_exact_size(size, Sense::empty());
@@ -85,9 +100,17 @@ pub fn segments(ui: &mut egui::Ui, names: &[Text], shown: usize) -> Option<usize
             icons::focus_ring(painter, rect, visuals);
         }
         let font = FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into()));
-        painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
+        match icons.get(n) {
+            Some(icon) => icon.paint(painter, rect.center(), 17.0, color),
+            None => {
+                painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
+            }
+        }
         if response.clicked() {
             choice = Some(n);
+        }
+        if !icons.is_empty() {
+            response.on_hover_text(*name);
         }
     }
     ui.add_space(8.0);
@@ -209,7 +232,11 @@ fn thumbnail(
     };
     let id = ui.scope_id().with(("thumbnail", page));
     let response = ui.interact(cell, id, Sense::click());
-    let label = strings::page_number(page + 1);
+    let marked = doc.marks.contains_key(&page);
+    let mut label = strings::page_number(page + 1);
+    if marked {
+        label = strings::bookmarked(&label);
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, current, label.clone())
     });
@@ -243,6 +270,11 @@ fn thumbnail(
         visuals.widgets.noninteractive.bg_stroke
     };
     painter.rect_stroke(frame, 0.0, stroke, StrokeKind::Outside);
+    if marked {
+        let corner = frame.right_top() - vec2(8.0, 0.0);
+        let dark = look.mode == PageMode::Inverted;
+        crate::bookmarks::ribbon(painter, corner, vec2(10.0, 16.0), dark);
+    }
     let color = if current {
         visuals.strong_text_color()
     } else {

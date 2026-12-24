@@ -21,6 +21,8 @@ pub struct Settings {
     asking: bool,
     /// The history has been cleared since the window was opened.
     cleared: bool,
+    /// Asked before the bookmarks go too.
+    clearing: bool,
 }
 
 /// What a choice does not say.
@@ -43,13 +45,14 @@ impl Settings {
     }
 
     /// Shows the choices and changes them. `still` is whether the system
-    /// already asks for less motion.
+    /// already asks for less motion, and `bookmarks` how many there are.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         choices: &mut Choices,
         locks: Locks,
         still: bool,
+        bookmarks: usize,
     ) -> Option<Act> {
         let parts = [
             strings::SETTINGS_GENERAL,
@@ -74,13 +77,19 @@ impl Settings {
                 match self.part {
                     0 => general(ui, choices, locks),
                     1 => look(ui, choices, still),
-                    _ => act = self.privacy(ui, choices, locks),
+                    _ => act = self.privacy(ui, choices, locks, bookmarks),
                 }
             });
         act
     }
 
-    fn privacy(&mut self, ui: &mut egui::Ui, choices: &mut Choices, locks: Locks) -> Option<Act> {
+    fn privacy(
+        &mut self,
+        ui: &mut egui::Ui,
+        choices: &mut Choices,
+        locks: Locks,
+        bookmarks: usize,
+    ) -> Option<Act> {
         let mut act = None;
         let mut share = choices.share;
         if check(
@@ -132,13 +141,35 @@ impl Settings {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button(strings::CLEAR_HISTORY).clicked() {
-                self.cleared = true;
-                act = Some(Act::ClearHistory);
+                self.clearing = bookmarks > 0;
+                self.cleared = !self.clearing;
+                act = self.cleared.then_some(Act::ClearHistory);
             }
             if ui.button(strings::ABOUT_PRIVACY).clicked() {
                 act = Some(Act::ReadAboutPrivacy);
             }
         });
+        if self.clearing {
+            egui::Frame::new()
+                .fill(theme::sunken(ui.visuals()))
+                .corner_radius(8.0)
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(strings::clear_bookmarks(bookmarks));
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(strings::CANCEL).clicked() {
+                            self.clearing = false;
+                        }
+                        if ui.button(strings::CLEAR_ANYWAY).clicked() {
+                            self.clearing = false;
+                            self.cleared = true;
+                            act = Some(Act::ClearHistory);
+                        }
+                    });
+                });
+        }
         let text = if self.cleared {
             strings::CLEARED
         } else {

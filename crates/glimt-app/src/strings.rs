@@ -322,9 +322,27 @@ pub const PLACES_HINT: Text = text(
 );
 pub const CLEAR_HISTORY: Text = text("Rensa historik", "Clear history");
 pub const CLEAR_HINT: Text = text(
-    "Tar bort senaste filer och läsplatser. Öppna flikar finns kvar.",
-    "Removes recent files and saved places. Open tabs are kept.",
+    "Tar bort senaste filer, läsplatser och alla bokmärken. Öppna flikar finns kvar.",
+    "Removes recent files, saved places and all bookmarks. Open tabs are kept.",
 );
+pub const CLEAR_ANYWAY: Text = text("Rensa allt", "Clear everything");
+
+/// Asked first if there are any, since nobody else has them.
+pub fn clear_bookmarks(count: usize) -> String {
+    match (count, english()) {
+        (1, true) => "Your bookmark is removed too. This can’t be undone.".into(),
+        (n, true) => {
+            let n = thousands(n);
+            format!("Your {n} bookmarks are removed too. This can’t be undone.")
+        }
+        (1, false) => "Även ditt bokmärke tas bort. Det går inte att ångra.".into(),
+        (n, false) => {
+            let n = thousands(n);
+            format!("Även dina {n} bokmärken tas bort. Det går inte att ångra.")
+        }
+    }
+}
+
 pub const CLEARED: Text = text(
     "Historiken är rensad. Öppna flikar finns kvar tills du stänger dem.",
     "The history is cleared. Open tabs are kept until you close them.",
@@ -358,6 +376,49 @@ pub const ALL_TABS: Text = text("Alla öppna dokument", "All open documents");
 pub const PANEL: Text = text("Sidopanel", "Sidebar");
 pub const PANEL_PAGES: Text = text("Sidor", "Pages");
 pub const PANEL_OUTLINE: Text = text("Innehåll", "Contents");
+pub const BOOKMARKS: Text = text("Bokmärken", "Bookmarks");
+/// In menus, with a check mark if the page has one.
+pub const BOOKMARK_PAGE: Text = text("Bokmärk sidan", "Bookmark page");
+pub const ADD_BOOKMARK: Text = text("Lägg till bokmärke", "Add bookmark");
+pub const REMOVE_BOOKMARK: Text = text("Ta bort bokmärket", "Remove bookmark");
+pub const RENAME_BOOKMARK: Text = text("Byt namn", "Rename");
+pub const BOOKMARK_NAME: Text = text("Bokmärkets namn", "Name of the bookmark");
+/// Over the list, when they are not kept.
+pub const BOOKMARKS_LOCKED: Text = text(
+    "Din organisation har stängt av sparade bokmärken. De försvinner när du stänger fliken.",
+    "Your organization has turned off saved bookmarks. They are gone when you close the tab.",
+);
+pub const BOOKMARKS_ATTACHMENT: Text = text(
+    "Det här är en bilaga. Bokmärkena försvinner när du stänger fliken.",
+    "This is an attachment. The bookmarks are gone when you close the tab.",
+);
+
+pub fn bookmark_page(page: usize, marked: bool) -> String {
+    match (english(), marked) {
+        (true, false) => format!("Bookmark page {page}"),
+        (true, true) => format!("Remove bookmark on page {page}"),
+        (false, false) => format!("Bokmärk sidan {page}"),
+        (false, true) => format!("Ta bort bokmärket på sidan {page}"),
+    }
+}
+
+pub fn no_bookmarks(shortcut: &str) -> String {
+    if english() {
+        format!("No bookmarks yet. {shortcut} adds one to the page you are reading.")
+    } else {
+        format!("Inga bokmärken än. {shortcut} lägger till ett på sidan du läser.")
+    }
+}
+
+/// A thumbnail of a page with a bookmark, for screen readers.
+pub fn bookmarked(page: &str) -> String {
+    if english() {
+        format!("{page}, bookmarked")
+    } else {
+        format!("{page}, bokmärkt")
+    }
+}
+
 pub const OUTLINE_LOADING: Text = text("Läser in…", "Loading…");
 pub const OUTLINE_EMPTY: Text = text(
     "Dokumentet har ingen innehållsförteckning.",

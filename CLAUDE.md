@@ -16,12 +16,13 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Mät bara med skärmen på och olåst: i ett dolt fönster släpper egui-wgpu inte texturer, så minnet blir missvisande.
 - Kommandon (D-028): namn, kortkommandon och menyer finns bara i `glimt-app/src/commands.rs` och körs av `GlimtApp::run`. Macs menyrad (`MENUS`) görs i `macos_open.rs`. Windows har ingen menyrad utan knappen "…" (`MORE`) och menyer i Windows 11-stil (`GlimtApp::fluent`, `theme::flyout`) samt Segoe UI från systemet (D-031). Högerklick i dokumentet: `context.rs` (D-038). Ikoner i `icons.rs`. De svävande knapparna får aldrig dölja dokumentets slut (`view::ROOM`).
 - Översta raden (D-032): på macOS är den titelrad, med systemets egna fönsterknappar. Höjd och plats kommer från `macos_open::top_row` (`TopRow`), aldrig från konstanter. Klickbara saker i raden måste ta emot drag (`Sense::click_and_drag`), annars flyttar de fönstret.
-- Inställningar (D-034): valen ligger i `Choices` (`state.rs`) och visas i `settings.rs`. Läs aldrig `choices.share`, `show_recent`, `places` eller `reopen` direkt för att avgöra vad som gäller; använd `State::shares`, `keeps_recent`, `keeps_places` och `reopens`, som tar hänsyn till organisationens låsningar (`policy.rs`).
+- Inställningar (D-034): valen ligger i `Choices` (`state.rs`) och visas i `settings.rs`. Läs aldrig `choices.share`, `show_recent`, `places` eller `reopen` direkt för att avgöra vad som gäller; använd `State::shares`, `keeps_recent`, `keeps_places`, `keeps_bookmarks` och `reopens`, som tar hänsyn till organisationens låsningar (`policy.rs`).
 - Utseende (D-020, D-028): alla färger i `glimt-app/src/theme.rs` (kontrasttest mot WCAG AA), sidlägen i `look.rs`. Sidor ritas alltid via `Look::draw`.
 - Rörelse (D-030): egui:s `animation_time` styr allt och är 0 om systemet vill ha mindre rörelse. Zoom via knapp eller tangent går genom `Document::glide_zoom`; anropa `settle` innan något annat flyttar vyn.
 - wgpu: bara Metal (macOS) och DX12 (Windows, WARP som reserv). Ingen Vulkan/GL, ingen webview/Electron/Tauri.
 - Storlek (D-025): beroenden byggs med `opt-level = "s"` utom undantagen i `Cargo.toml`. Slå inte på eframes `clipboard`; urklipp går via `clipboard.rs`. Typsnitten är delmängder (`scripts/subset-fonts.sh`).
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs`.
+- Bokmärken (D-039): `bookmarks.rs`. Ett per sida, med tidsstämpel, så att flera Glimt kan slås ihop utan förlust (`tidy`). `Document::marks` är bara det som visas; ändra alltid genom `GlimtApp::set_bookmark`.
 - Språk (D-035): varje text är ett par, `text("svenska", "engelska")`, och väljs när den visas. Spara aldrig en översatt text längre än en dialog. `docs/integritet.md` och `docs/privacy.md` ändras alltid tillsammans.
 
 ## Principer

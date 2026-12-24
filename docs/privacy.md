@@ -22,12 +22,13 @@ Documents and their text are never saved. The following is saved in small text f
 | | Windows | macOS |
 |---|---|---|
 | What you have chosen in the settings | `%APPDATA%\Glimt\glimt.conf` | `~/Library/Application Support/Glimt/glimt.conf` |
-| Open tabs and the eight most recent files (paths), your place in the 200 most recent files, the position of the window and the sidebar | `%LOCALAPPDATA%\Glimt\history.conf` | the same file |
+| Open tabs and the eight most recent files (paths), your place in the 200 most recent files, bookmarks and their names, the position of the window and the sidebar | `%LOCALAPPDATA%\Glimt\history.conf` | the same file |
 
 - At some workplaces the first folder on Windows is copied to a server, so no documents are mentioned there. The second stays on the computer. Version 0.2.1 and earlier kept everything in the first; it is moved the first time a newer version starts. Glimt does not remove copies that already exist on a server or in a backup.
 - Reading places are saved without file names, with a checksum of the path. Someone who already knows a path can work out whether the file has been read.
+- Bookmarks are saved in the same way, without file names. **Names that you give a bookmark yourself are saved as plain text.** Bookmarks are never written to the PDF file. In an attachment from a mail program they exist only until the tab is closed.
 - Recent files, reading places and reopening of tabs can each be turned off in the settings. What was saved is then removed.
-- **Clear history** in the settings removes recent files and reading places. Documents that are open at the time are not noted until they are opened again, but the tabs are kept until you close them. The time of the clearing is saved, so that another open Glimt window does not write the old history back.
+- **Clear history** in the settings removes recent files, reading places and all bookmarks. If there are any bookmarks, Glimt asks first. Documents that are open at the time are not noted until they are opened again, but the tabs are kept until you close them. The time of the clearing is saved, so that another open Glimt window does not write the old history back.
 - **Delete everything:** quit Glimt and delete the folder or folders.
 
 An attachment dragged from a mail program is read straight into memory on Windows. On macOS the mail program writes it to a private temporary folder, which Glimt deletes as soon as the file has been read.
@@ -56,6 +57,7 @@ The value 0 (false) turns the feature off. The user sees in the settings that th
 | `RecentFiles` | the list of recent files |
 | `ReadingPositions` | saved reading places |
 | `ReopenTabs` | saving tabs and opening them again |
+| `Bookmarks` | saving bookmarks (they work until the tab is closed) |
 
 **Windows:** DWORD values in `HKLM\SOFTWARE\Policies\Glimt`, for example:
 

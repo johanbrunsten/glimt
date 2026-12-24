@@ -1,6 +1,7 @@
 //! UI-side state of one document: its worker, the reading view, the tile
 //! cache and the password prompt.
 
+use crate::bookmarks::{self, Renaming};
 use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
 use crate::search::{Action, Mark, Search};
@@ -19,7 +20,7 @@ use glimt_core::{
     Action as Target, Area, DocumentWorker, EngineError, Event, FileStamp, Input, Link,
     MuPdfEngine, Quad, RenderJob,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -107,6 +108,9 @@ struct Press {
 /// What is under a right click on the pages.
 pub struct Spot {
     pub at: egui::Pos2,
+    pub page: usize,
+    /// The page has a bookmark.
+    pub marked: bool,
     pub link: Option<Target>,
     /// It is on selected text.
     pub selected: bool,
@@ -140,6 +144,11 @@ pub struct Document {
     /// The table of contents, once read.
     pub outline: Option<Outline>,
     pub selection: Option<Selection>,
+    /// The pages with a bookmark, and its name if it has one.
+    pub marks: BTreeMap<usize, String>,
+    /// Names of those removed, if they are added again.
+    pub old_names: HashMap<usize, String>,
+    pub renaming: Option<Renaming>,
     /// An address the reader clicked; the app asks before opening it.
     pub leave: Option<String>,
     texts: Texts,
@@ -231,6 +240,9 @@ impl Document {
             search: Search::default(),
             outline: None,
             selection: None,
+            marks: BTreeMap::new(),
+            old_names: HashMap::new(),
+            renaming: None,
             leave: None,
             texts: Texts::default(),
             links: HashMap::new(),
@@ -573,6 +585,8 @@ impl Document {
         let selected = self.is_selected(place);
         Some(Spot {
             at,
+            page: place.0,
+            marked: self.marks.contains_key(&place.0),
             link: self.link_at(place).map(|l| l.action.clone()),
             selected,
             query: self.selected_text().filter(|_| selected),
@@ -1172,6 +1186,11 @@ impl Document {
             look.draw(&painter, &tiles, frame, pictures, zoom);
             let painter = painter.with_clip_rect(frame.intersect(area));
             self.paint_marks(&painter, page, frame.min, look.mode);
+            if self.marks.contains_key(&page) {
+                let corner = frame.right_top() - vec2(20.0, 0.0);
+                let dark = look.mode == PageMode::Inverted;
+                bookmarks::ribbon(&painter, corner, vec2(13.0, 21.0), dark);
+            }
         }
         for (thumb, color) in &self.thumbs {
             painter.rect_filled(*thumb, CornerRadius::same(4), *color);

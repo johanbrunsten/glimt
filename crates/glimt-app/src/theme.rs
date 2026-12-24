@@ -99,6 +99,15 @@ fn palette(dark: bool) -> &'static Palette {
 }
 
 /// For lines and marks, not for text backgrounds.
+/// The mark of a bookmark, on light or dark paper.
+pub fn bookmark(dark_paper: bool) -> Color32 {
+    if dark_paper {
+        Color32::from_rgb(0xE8, 0xA3, 0x3D)
+    } else {
+        Color32::from_rgb(0x9A, 0x5B, 0x00)
+    }
+}
+
 pub fn accent(visuals: &Visuals) -> Color32 {
     palette(visuals.dark_mode).accent
 }

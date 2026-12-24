@@ -5,16 +5,18 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Nytt
+- Bokmärken: Cmd+D på macOS, Ctrl+D på Windows, eller högerklick på en sida. De visas i sidopanelen, där de kan få egna namn, och som ett märke på sidan och miniatyren. De sparas bara på datorn och ändrar aldrig PDF-filen.
 - Högerklick i dokumentet öppnar en meny (på macOS även Ctrl+klick). På markerad text går det att kopiera eller söka efter markeringen, på en länk att öppna den eller kopiera adressen, och på sidan att markera all text, anpassa bredd eller sida och gå till en sida.
 - Sökning i alla flikar: välj **Alla flikar** under sökfältet när flera dokument är öppna. Träffarna visas per dokument, och ett klick eller Enter byter till rätt flik och sida. Dokument utan text, till exempel skannade, räknas upp.
 - Sökningen visar även liknande träffar: ord i andra former ("ledningar" hittar "ledningen"), felstavade ord, ord utan prickar och ringar, och flera ord i valfri ordning nära varandra. De ligger i en egen grupp efter de exakta träffarna och har en tunn ram på sidan. "Hela ord" stänger av gissningarna.
 - Glimt finns på engelska. Språket följer systemet och går att byta i inställningarna. Är systemet inställt på ett annat språk än svenska eller engelska visas engelska.
 - Inställningsfönster: Cmd+, på macOS, Ctrl+, eller knappen "…" på Windows. Där väljer du återöppning av flikar, zoom i nya dokument, sidopanelen vid start, utseende, mindre rörelse och vad Glimt sparar.
 - Kopierad text kan delas mellan dina egna enheter med samma konto, om du slår på det. Det är avstängt från början, och en varning visas först.
-- Knappen "Rensa historik" tar bort senaste filer och läsplatser.
-- Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser och återöppning av flikar.
+- Knappen "Rensa historik" tar bort senaste filer, läsplatser och bokmärken. Finns det bokmärken frågar Glimt först.
+- Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser, sparade bokmärken och återöppning av flikar.
 
 ### Ändrat
+- Sidopanelens fyra vyer väljs med ikoner. Namnet visas när pekaren är över.
 - Flikar som inte är aktiva har en svag ram, så att det syns att de är flikar.
 - När alla flikar inte får plats visar en nedåtpil en lista över alla öppna dokument med hela namnen, och raden tonas ut i kanten där det finns fler.
 - Vanligt mushjul rullar flikraden när pekaren är över den.

@@ -15,6 +15,8 @@ pub enum Choice {
     CopyLink(String),
     /// Search for the selected text.
     Search(String),
+    /// Adds or removes the bookmark on this page.
+    Bookmark(usize),
     Do(commands::Command),
 }
 
@@ -95,6 +97,15 @@ impl Context {
                 commands(ui, commands::SELECTED, choice);
             }
             commands(ui, commands::PAGE, choice);
+            // The page pointed at, which need not be the one being read.
+            let name = if self.spot.marked {
+                strings::REMOVE_BOOKMARK
+            } else {
+                strings::ADD_BOOKMARK
+            };
+            if row(ui, &name, true) {
+                *choice = Some(Choice::Bookmark(self.spot.page));
+            }
         }
     }
 }

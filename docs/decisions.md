@@ -588,3 +588,18 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - Menyn ligger i `context.rs` och använder samma rader och utseende som övriga menyer.
 
 **Kontroll:** `GLIMT_SMOKE_MENU=right:X,Y` högerklickar i prov, och `selected:X,Y` markerar all text först. CI sparar bilder från Windows.
+
+## D-039 Bokmärken (2026-12-24)
+
+**Underlag:** `roadmap.md`. Förslaget med lagring, bilagor och rensning är godkänt av användaren.
+
+- **Högst ett bokmärke per sida.** Då räcker ett kommando för att lägga till och ta bort, och bokmärket behöver bara ett namn om läsaren vill. Ett borttaget namn kommer tillbaka om bokmärket läggs till igen medan fliken är öppen.
+- **De sparas bland historiken** (`history.conf` på Windows), aldrig i PDF-filen. Filen anges med samma kontrolltal av sökvägen som läsplatser. Namnen är läsarens egen text och står i klartext, vilket sägs på integritetssidan.
+- **Bokmärkena följer sökvägen.** Ändras filen finns de kvar på samma sidnummer. Flyttas filen eller byter den namn hittas de inte, men de kommer tillbaka om filen läggs tillbaka.
+- **Varje bokmärke har en tidsstämpel, och ett borttaget finns kvar som borttaget.** På Windows kan varje öppnad fil starta ett eget Glimt. Filen på disk slås ihop bokmärke för bokmärke, så att inget fönster skriver över ett annats. Ett fönster läser om bokmärkena när det öppnar ett dokument och när det sparar.
+- **Rensa historik tar bort även bokmärken**, eftersom de visar vad som har lästs. Finns det några frågar Glimt först, för de går inte att återskapa. Ett bokmärke som läggs till efter rensningen sparas, även i ett dokument som redan var öppet.
+- **Organisationen kan stänga av att de sparas** (`Bookmarks`). De fungerar då tills fliken stängs, som i bilagor, och panelen säger varför. Något eget val för användaren finns inte: det skulle radera alla bokmärken med ett klick.
+- **Tak:** 10 000 bokmärken totalt och 120 tecken per namn.
+- **Panelens val visas med ikoner** på användarens begäran, eftersom fyra namn inte får plats. Namnen visas under pekaren och läses av skärmläsare.
+
+**Kontroll:** `GLIMT_SMOKE_PANEL=bookmarks` visar panelen med två bokmärken. `scripts/check-policy.sh` provar låsningen i CI.

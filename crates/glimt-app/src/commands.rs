@@ -29,6 +29,8 @@ pub enum Command {
     ThemeDark,
     ShowRecent,
     GoToPage,
+    /// Adds or removes a bookmark on the page being read.
+    Bookmark,
     NextTab,
     PreviousTab,
     Settings,
@@ -79,6 +81,7 @@ pub const MORE: &[Item] = &[
     Do(C::SelectAll),
     Line,
     Do(C::GoToPage),
+    Do(C::Bookmark),
     Item::Menu(
         strings::MENU_ZOOM,
         &[
@@ -144,14 +147,20 @@ pub const MENUS: &[(Text, &[Item])] = &[
     ),
     (
         strings::MENU_GO,
-        &[Do(C::GoToPage), Line, Do(C::NextTab), Do(C::PreviousTab)],
+        &[
+            Do(C::GoToPage),
+            Do(C::Bookmark),
+            Line,
+            Do(C::NextTab),
+            Do(C::PreviousTab),
+        ],
     ),
     (strings::MENU_HELP, &[Do(C::Help)]),
 ];
 
 /// In the order their shortcuts are tried: those with Shift before the same
 /// without, which accept it too.
-pub const ALL: [Command; 26] = [
+pub const ALL: [Command; 27] = [
     C::PreviousTab,
     C::NextTab,
     C::CloseTab,
@@ -159,6 +168,7 @@ pub const ALL: [Command; 26] = [
     C::Search,
     C::SelectAll,
     C::GoToPage,
+    C::Bookmark,
     C::PreviousHit,
     C::NextHit,
     C::ZoomIn,
@@ -213,6 +223,7 @@ impl Command {
             // Cmd+G is "next hit" on macOS.
             C::GoToPage if MAC => const { &[keys(CMD.plus(Modifiers::ALT), Key::G)] },
             C::GoToPage => const { &[keys(CMD, Key::G)] },
+            C::Bookmark => const { &[keys(CMD, Key::D)] },
             // Ctrl also on macOS, where Cmd+Tab belongs to the system. The
             // second is macOS's own.
             C::NextTab => {
@@ -261,6 +272,7 @@ impl Command {
             C::ThemeDark => strings::THEME_DARK,
             C::ShowRecent => strings::SHOW_RECENT,
             C::GoToPage => strings::MENU_GO_TO_PAGE,
+            C::Bookmark => strings::BOOKMARK_PAGE,
             C::NextTab => strings::NEXT_TAB,
             C::PreviousTab => strings::PREVIOUS_TAB,
             C::Help => strings::HELP,
