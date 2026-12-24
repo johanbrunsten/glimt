@@ -38,6 +38,7 @@ Organisationen kan även låsa senaste filer, läsposition och återöppning av 
 ### Läsning och sökning
 - Sökning som tål stavfel, böjningar och flera ord i valfri ordning. Vanliga regler i Glimts egen kod, ingen AI.
 - Sökning i alla öppna flikar.
+- Kontextmeny vid högerklick i dokumentet, med det som passar där man klickar: markerad text, en länk eller sidan.
 - Bokmärken på sidor, sparade lokalt.
 - Utskrift genom systemets egen dialog.
 
