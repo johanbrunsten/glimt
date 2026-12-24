@@ -145,7 +145,7 @@ impl Tabs {
     }
 
     /// The name on a tab: with its folder if another has the same name.
-    fn title(&self, number: usize) -> String {
+    pub fn title(&self, number: usize) -> String {
         let doc = &self.list[number];
         let same = self.list.iter().filter(|d| d.name == doc.name).count();
         let folder = doc.path.parent().and_then(Path::file_name);

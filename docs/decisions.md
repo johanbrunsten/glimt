@@ -562,3 +562,16 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Tak:** 10 000 liknande träffar per sökning.
 
 **Mätt** (M1 Pro, release, text-1000, `--measure-search`, median av 20, med andra program igång): första träffen är i stort sett oförändrad, 3 ms. Sökning i hela filen tar 25–42 ms beroende på sökord, mot 3,8 ms för bara exakta träffar. Sökningen går i en egen tråd och visar träffar efter hand.
+
+## D-037 Sökning i alla flikar (2026-12-24)
+
+**Underlag:** `roadmap.md`. Sökning över flikar var undantaget i v1; undantaget är borttaget ur `CLAUDE.md`.
+
+- **Ett val under sökfältet, Dokumentet eller Alla flikar**, som bara finns när flera dokument är öppna. Valet och sökordet sparas inte på disk.
+- **Varje dokument söker för sig**, med samma regler och trådar som förut. `search_all.rs` lägger bara ihop resultaten. En flik som öppnas under tiden genomsöks också. Reglerna för bakgrundsflikar (D-018) gäller: text läses in ur ett dokument i taget och aldrig medan en synlig sida renderas.
+- **Träffarna grupperas per dokument i flikarnas ordning**, tre från varje tills läsaren ber om alla. Annars skulle ett stort dokument dölja resten.
+- **Exakta träffar kommer först även här:** Enter går igenom de exakta i alla flikar och sedan de liknande. I listan visas de exakta först i varje dokument.
+- **Fliken byts aldrig av sig själv**, bara vid klick, Enter eller pilarna. Läsplatsen i övriga flikar ändras inte av en sökning.
+- **Dokument utan text räknas upp under antalet.** Annars skulle en skannad ritning se ut att vara genomsökt utan träff.
+
+**Mätt** (M1 Pro, release, tio flikar med 1 000 sidor var, i testmiljön utan fönster, median av 8): 34–49 ms från sökord till att alla flikar är genomsökta. Textinläsningen av alla 10 000 sidor tog 11,5 s och görs en gång, i bakgrunden.

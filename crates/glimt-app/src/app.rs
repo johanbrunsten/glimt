@@ -11,7 +11,8 @@ use crate::icons::{self, Icon};
 use crate::look::{Look, PageMode};
 use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
 use crate::panel::{self, Panel};
-use crate::search::Action;
+use crate::search::{Action, Pick, Scope};
+use crate::search_all::{self, Place, SearchAll};
 use crate::settings::{Act, Settings};
 use crate::state::{Store, Window};
 use crate::tabs::{self, TabAction, Tabs};
@@ -53,6 +54,8 @@ pub struct LaunchOptions {
     pub smoke_screenshot: Option<PathBuf>,
     /// Search for this in the first document (smoke tests).
     pub smoke_search: Option<String>,
+    /// It is to search all tabs.
+    pub smoke_search_all: bool,
     /// Paste, write that to stdout, then copy this (smoke tests).
     pub smoke_clipboard: Option<String>,
     /// Open the file this many times, report timings and close.
@@ -146,6 +149,7 @@ pub struct GlimtApp {
     held_back: Vec<String>,
     look: Look,
     store: Store,
+    search_all: SearchAll,
     /// The side panel, if it is shown.
     panel: Option<Panel>,
     /// What the panel showed before the search.
@@ -247,6 +251,7 @@ impl GlimtApp {
             panel_edge: None,
             panel_right: 0.0,
             followed: None,
+            search_all: SearchAll::default(),
             leaving: None,
             help: opts.smoke_panel.as_deref() == Some("help"),
             settings: opts
@@ -396,6 +401,7 @@ impl GlimtApp {
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
         self.page_input = None;
         self.painted_in_frame = None;
+        self.sync_search();
         if let Some(doc) = self.tabs.current_mut() {
             // The search panel is shared, the searches are not.
             if self.panel == Some(Panel::Search) && !doc.search.open {
@@ -420,9 +426,143 @@ impl GlimtApp {
         }
         self.panel = panel;
         self.followed = None;
+        let all = self.searches_all();
         if let (Some(Panel::Search), Some(doc)) = (panel, self.tabs.current_mut()) {
+            if !doc.search.open {
+                if self.search_all.on {
+                    // It may have been opened after the last search.
+                    doc.search.input.clone_from(&self.search_all.input);
+                    doc.search.whole_words = self.search_all.whole_words;
+                }
+                doc.search.pick = if all { Pick::FirstExact } else { Pick::First };
+            }
             doc.open_search();
         }
+        self.sync_search();
+    }
+
+    /// Whether the search is of all tabs. One tab is searched by itself.
+    fn searches_all(&self) -> bool {
+        self.search_all.on && self.tabs.len() > 1
+    }
+
+    /// Lets every tab search for the same. Tabs may have been added since the
+    /// query was typed.
+    fn sync_search(&mut self) {
+        let open = self.panel == Some(Panel::Search) || self.tabs.iter().any(|d| d.search.open);
+        if !open || !self.searches_all() {
+            return;
+        }
+        let SearchAll {
+            input, whole_words, ..
+        } = &self.search_all;
+        for doc in self.tabs.iter_mut() {
+            let search = &mut doc.search;
+            if search.open && search.input == *input && search.whole_words == *whole_words {
+                continue;
+            }
+            search.open = true;
+            search.input.clone_from(input);
+            search.whole_words = *whole_words;
+            search.pick = Pick::None;
+            doc.search_action(Action::Changed);
+        }
+    }
+
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let all = self.searches_all();
+        let scope = (self.tabs.len() > 1).then(|| Scope {
+            all,
+            any: if all {
+                self.tabs.iter().any(|d| d.search.counts().sum() > 0)
+            } else {
+                let doc = self.tabs.current();
+                doc.is_some_and(|d| d.search.counts().sum() > 0)
+            },
+        });
+        let Some(doc) = self.tabs.current_mut() else {
+            return;
+        };
+        let pages = doc.page_count();
+        let mut action = doc.search.head(ui, scope);
+        let ctx = ui.ctx().clone();
+        if all {
+            if let Some(place) = self.search_all.panel(ui, &mut self.tabs) {
+                self.go_to_hit(place, true, &ctx);
+                return;
+            }
+        } else if let Some(a) = doc.search.rest(ui, pages) {
+            action = Some(a);
+        }
+        if let Some(action) = action {
+            self.search_action(action, &ctx);
+        }
+    }
+
+    fn search_action(&mut self, action: Action, ctx: &egui::Context) {
+        let all = self.searches_all();
+        match action {
+            Action::Everywhere(on) => {
+                self.search_all.on = on;
+                let active = self.tabs.active();
+                if let (true, Some(doc)) = (on, self.tabs.current()) {
+                    let search = &doc.search;
+                    self.search_all.set(&search.input, search.whole_words);
+                    self.sync_search();
+                } else {
+                    for (n, doc) in self.tabs.iter_mut().enumerate() {
+                        doc.search.pick = Pick::First;
+                        if n != active && doc.search.open {
+                            doc.search_action(Action::Close);
+                        }
+                    }
+                }
+                if let Some(doc) = self.tabs.current_mut() {
+                    doc.search.focus = true;
+                }
+                ctx.request_repaint();
+            }
+            Action::Next | Action::Previous if all => {
+                let counts = search_all::counts(&self.tabs);
+                let chosen = self.tabs.current().and_then(|d| d.search.chosen());
+                let forward = action == Action::Next;
+                let to = search_all::step(&counts, self.tabs.active(), chosen, forward);
+                if let Some(place) = to {
+                    self.go_to_hit(place, false, ctx);
+                }
+            }
+            _ => {
+                let Some(doc) = self.tabs.current_mut() else {
+                    return;
+                };
+                if action == Action::Changed {
+                    doc.search.pick = if all { Pick::FirstExact } else { Pick::First };
+                    // Also while there is only one tab.
+                    if self.search_all.on {
+                        let search = &doc.search;
+                        self.search_all.set(&search.input, search.whole_words);
+                    }
+                }
+                doc.search_action(action);
+                self.sync_search();
+            }
+        }
+    }
+
+    /// Shows a match in any tab.
+    fn go_to_hit(&mut self, place: Place, clicked: bool, ctx: &egui::Context) {
+        if place.tab != self.tabs.active() {
+            self.tabs.select(place.tab);
+            self.tab_changed(ctx);
+        }
+        if let Some(doc) = self.tabs.current_mut() {
+            if clicked {
+                doc.search.choose_clicked(place.number);
+            } else {
+                doc.search.choose(place.number);
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn toggle_panel(&mut self) {
@@ -438,8 +578,13 @@ impl GlimtApp {
         if self.panel == Some(Panel::Search) {
             self.set_panel(None);
             self.panel = self.before_search.take();
-        } else if let Some(doc) = self.tabs.current_mut() {
-            doc.search_action(Action::Close);
+        } else {
+            let (all, active) = (self.searches_all(), self.tabs.active());
+            for (n, doc) in self.tabs.iter_mut().enumerate() {
+                if doc.search.open && (all || n == active) {
+                    doc.search_action(Action::Close);
+                }
+            }
         }
     }
 
@@ -781,6 +926,8 @@ impl GlimtApp {
                     });
                 }
             }
+            Command::NextHit => self.search_action(Action::Next, ctx),
+            Command::PreviousHit => self.search_action(Action::Previous, ctx),
             _ => self.run_on_document(command),
         }
         ctx.request_repaint();
@@ -792,8 +939,6 @@ impl GlimtApp {
         };
         match command {
             Command::SelectAll => doc.select_all(),
-            Command::NextHit => doc.search_action(Action::Next),
-            Command::PreviousHit => doc.search_action(Action::Previous),
             Command::ZoomIn => doc.zoom_step(true),
             Command::ZoomOut => doc.zoom_step(false),
             Command::FitPage => doc.set_fit(Fit::Page),
@@ -1017,7 +1162,9 @@ impl GlimtApp {
         ui.shrink_clip_rect(slot);
         let choice = panel::header(ui, shown);
         // The first document gets its place before it is ready.
-        if let Some(doc) = self.tabs.current_mut() {
+        if shown == Panel::Search {
+            self.search_panel(ui);
+        } else if let Some(doc) = self.tabs.current_mut() {
             match shown {
                 Panel::Pages => {
                     if panel::pages(ui, doc, &self.look, follow) {
@@ -1026,12 +1173,7 @@ impl GlimtApp {
                     }
                 }
                 Panel::Outline => panel::outline(ui, doc),
-                Panel::Search => {
-                    let pages = doc.page_count();
-                    if let Some(action) = doc.search.panel(ui, pages) {
-                        doc.search_action(action);
-                    }
-                }
+                Panel::Search => {}
             }
         }
         if choice.is_some() && self.panel.is_some() {
@@ -1298,6 +1440,7 @@ impl GlimtApp {
                 if first {
                     self.tab_changed(&ctx);
                 }
+                self.sync_search();
                 ctx.request_repaint();
             } else if shown && doc.is_ready(&ctx) {
                 let search = self.opts.smoke_search.take();
@@ -1308,6 +1451,9 @@ impl GlimtApp {
                 self.tab_changed(&ctx);
                 if search.is_some() {
                     self.set_panel(Some(Panel::Search));
+                    if self.opts.smoke_search_all {
+                        self.search_action(Action::Everywhere(true), &ctx);
+                    }
                 }
                 match self.opts.smoke_panel.take().as_deref() {
                     Some("outline") => self.set_panel(Some(Panel::Outline)),
@@ -2351,6 +2497,7 @@ mod tests {
                 smoke_duration: None,
                 smoke_screenshot: None,
                 smoke_search: None,
+                smoke_search_all: false,
                 smoke_clipboard: None,
                 measure_open: None,
                 measure_scroll: false,
@@ -3282,6 +3429,80 @@ mod tests {
         h.until("whole words", |a| {
             searched(a) && a.tabs.current().is_some_and(|d| d.search.similar() == 0)
         });
+    }
+
+    #[test]
+    fn all_tabs_are_searched_together() {
+        let file = core_file("tests/data/search.pdf");
+        let copy = std::env::temp_dir().join(format!("glimt-{}-copy.pdf", std::process::id()));
+        std::fs::copy(&file, &copy).unwrap();
+        let empty = Pages::new("no-text", 3);
+        let mut h = Harness::new(vec![file, empty.0.clone(), copy.clone()]);
+        h.until("tabs", |a| a.tabs.len() == 3 && a.queue.is_empty());
+        let all = |a: &GlimtApp| {
+            a.tabs
+                .iter()
+                .all(|d| d.search.open && !d.search.is_running())
+        };
+        let active = |h: &Harness| h.app.tabs.active();
+        let first = active(&h);
+        h.command(Command::Search);
+        h.type_text("avloppsvatten");
+        h.until("one", searched);
+        assert_eq!(h.app.tabs.iter().filter(|d| d.search.open).count(), 1);
+        assert!(h.text("1 av 6").is_some());
+
+        h.click_text(&strings::SCOPE_ALL);
+        h.until("all", |a| {
+            all(a) && a.tabs.iter().any(|d| d.search.indexed == Some(0))
+        });
+        h.step(|_| {});
+        // The last tab is shown, and those before it have six.
+        assert!(h.text("7 av 12").is_some());
+        assert!(h.text("1 dokument saknar text att söka i").is_some());
+        // Reading place and tab stay until the reader asks for a match.
+        assert_eq!(active(&h), first);
+        for (n, doc) in h.app.tabs.iter().enumerate() {
+            assert_eq!(doc.search.chosen().is_some(), n == first);
+        }
+
+        // Enter goes on in the next document with matches, and around.
+        for _ in 0..6 {
+            h.key(Key::Enter);
+        }
+        let other = active(&h);
+        assert_ne!(other, first);
+        assert_eq!(h.doc().search.chosen(), Some(0));
+        h.step(|_| {});
+        assert!(h.text("1 av 12").is_some());
+        h.shortcut(Modifiers::SHIFT, Key::Enter);
+        assert_eq!((active(&h), h.doc().search.chosen()), (first, Some(5)));
+
+        // The keyboard stays in the field, and the query is everybody's.
+        h.shortcut(Modifiers::COMMAND, Key::F);
+        h.step(|_| {});
+        h.type_text("pump");
+        h.until("new query", |a| {
+            all(a)
+                && a.tabs
+                    .iter()
+                    .filter(|d| d.search.counts().exact == 3)
+                    .count()
+                    == 2
+        });
+        // A tab that comes later is searched too.
+        h.app.receive(vec![Incoming::File(plain())], &h.ctx.clone());
+        h.until("late tab", |a| a.tabs.len() == 4 && all(a));
+        assert!(h.app.tabs.iter().all(|d| d.search.input == "pump"));
+
+        h.click_text(&strings::SCOPE_ONE);
+        assert_eq!(h.app.tabs.iter().filter(|d| d.search.open).count(), 1);
+        h.click_text(&strings::SCOPE_ALL);
+        h.key(Key::Escape);
+        assert!(h.app.tabs.iter().all(|d| !d.search.open));
+        // Windows does not remove a file that is open.
+        drop(h);
+        std::fs::remove_file(copy).unwrap();
     }
 
     #[test]

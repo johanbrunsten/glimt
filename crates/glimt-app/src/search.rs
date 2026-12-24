@@ -13,7 +13,7 @@ use glimt_core::worker::MAX_SIMILAR;
 use glimt_core::{DocumentWorker, Hit, PageHits, Quad, Query, SearchProgress};
 use std::ops::Range;
 
-const ROW: f32 = 46.0;
+pub const ROW: f32 = 46.0;
 /// Characters of context before and after a match in the list.
 const BEFORE: usize = 16;
 const AFTER: usize = 80;
@@ -27,6 +27,89 @@ pub enum Action {
     /// A row in the list.
     Choose(usize),
     Close,
+    /// Search all tabs, or only this document.
+    Everywhere(bool),
+}
+
+/// Which match is chosen by itself.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    #[default]
+    First,
+    /// Other tabs may have exact ones if this has none.
+    FirstExact,
+    /// Another tab is shown, and the place in this one is to stay.
+    None,
+}
+
+/// The choice between one document and all tabs, if there is one.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope {
+    pub all: bool,
+    /// Whether there are matches in any tab.
+    pub any: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub exact: usize,
+    pub similar: usize,
+}
+
+impl Counts {
+    pub fn sum(&self) -> usize {
+        self.exact + self.similar
+    }
+}
+
+/// How far a search has come.
+#[derive(Default)]
+pub struct Tally {
+    pub counts: Counts,
+    pub capped: bool,
+    pub similar_capped: bool,
+    pub running: bool,
+    pub searched: usize,
+    pub pages: usize,
+    pub chosen: Option<usize>,
+}
+
+impl Tally {
+    /// One line: the count, or that there is none.
+    pub fn text(&self) -> String {
+        let Counts { exact, similar } = self.counts;
+        let chosen_similar = self.chosen.and_then(|n| n.checked_sub(exact));
+        let mut status = match (exact, self.running) {
+            (0, true) => String::new(),
+            (0, false) if similar == 0 => return strings::NO_HITS.into(),
+            (0, false) => strings::NO_EXACT.into(),
+            (total, _) => {
+                let chosen = self.chosen.filter(|n| *n < total);
+                strings::hits(chosen.map(|n| n + 1), total, self.capped)
+            }
+        };
+        // On one line also while searching: the similar ones can wait.
+        let room = !self.running || exact == 0 || chosen_similar.is_some();
+        if similar > 0 && room {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            let chosen = chosen_similar.map(|n| n + 1);
+            status.push_str(&strings::similar(chosen, similar, self.similar_capped));
+        }
+        if self.running {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(&strings::searching(self.searched, self.pages));
+        }
+        status
+    }
+}
+
+/// Whether there is anything to search for in `input`.
+pub fn is_query(input: &str) -> bool {
+    Query::new(input, false).is_some()
 }
 
 struct Found {
@@ -52,6 +135,8 @@ pub struct Search {
     pub whole_words: bool,
     /// Move the keyboard to the field and select its text.
     pub focus: bool,
+    /// For the next search that is started.
+    pub pick: Pick,
     /// The search last sent to the worker.
     id: u64,
     /// The search that the matches below are from.
@@ -153,12 +238,15 @@ impl Search {
     /// wait until there is no exact one anywhere.
     fn choose_first(&mut self, in_order: usize, pages: usize) {
         let distance = |f: &Found| (f.hits.page + pages - self.from) % pages.max(1);
+        if self.pick == Pick::None {
+            return;
+        }
         let exact = self.found.iter().filter(|f| !f.hits.hits.is_empty());
         if let Some(found) = exact.min_by_key(|f| distance(f)) {
             if distance(found) < in_order || !self.running {
                 self.choose(found.first);
             }
-        } else if !self.running {
+        } else if !self.running && self.pick == Pick::First {
             if let Some(found) = self.found.iter().min_by_key(|f| distance(f)) {
                 self.choose(found.first_similar);
             }
@@ -171,7 +259,7 @@ impl Search {
         self.scroll_list = false;
     }
 
-    fn choose(&mut self, number: usize) {
+    pub fn choose(&mut self, number: usize) {
         if let Some((page, hit)) = self.hit(number) {
             self.chosen = Some(number);
             self.reveal = Some((page, hit));
@@ -183,6 +271,10 @@ impl Search {
     pub fn step(&mut self, forward: bool) {
         let all = self.count();
         let Some(chosen) = self.chosen.filter(|_| all > 0) else {
+            // Not chosen by itself while all tabs were searched.
+            if !self.running {
+                self.choose(0);
+            }
             return;
         };
         let step = if forward { 1 } else { all - 1 };
@@ -275,13 +367,63 @@ impl Search {
             .collect()
     }
 
-    /// Shows the panel. Returns what the reader did.
-    pub fn panel(&mut self, ui: &mut egui::Ui, pages: usize) -> Option<Action> {
+    pub fn counts(&self) -> Counts {
+        Counts {
+            exact: self.total,
+            similar: self.similar,
+        }
+    }
+
+    pub fn chosen(&self) -> Option<usize> {
+        self.chosen
+    }
+
+    /// Whether the list is to scroll to the chosen match.
+    pub fn take_scroll(&mut self) -> bool {
+        std::mem::take(&mut self.scroll_list)
+    }
+
+    pub fn tally(&self, pages: usize) -> Tally {
+        Tally {
+            counts: self.counts(),
+            capped: self.capped,
+            similar_capped: self.similar >= MAX_SIMILAR,
+            running: self.running,
+            searched: self.searched,
+            pages,
+            chosen: self.chosen,
+        }
+    }
+
+    /// What was found, for the list of all tabs.
+    pub fn found_in_all(&self) -> String {
+        Tally {
+            running: false,
+            chosen: None,
+            ..self.tally(0)
+        }
+        .text()
+    }
+
+    /// Shows the field and the choices. Returns what the reader did.
+    pub fn head(&mut self, ui: &mut egui::Ui, scope: Option<Scope>) -> Option<Action> {
         let mut action = None;
-        if let Some(a) = self.field(ui) {
+        let all = scope.is_some_and(|s| s.all);
+        if let Some(a) = self.field(ui, all) {
             action = Some(a);
         }
-        ui.add_space(4.0);
+        if scope.is_some() {
+            ui.add_space(8.0);
+            let names = [strings::SCOPE_ONE, strings::SCOPE_ALL];
+            let chosen = ui.push_id("scope", |ui| {
+                crate::panel::segments(ui, &names, usize::from(all))
+            });
+            if let Some(n) = chosen.inner.filter(|n| *n != usize::from(all)) {
+                action = Some(Action::Everywhere(n == 1));
+            }
+        } else {
+            ui.add_space(4.0);
+        }
         let row = vec2(ui.available_width(), icons::BUTTON);
         let layout = Layout::left_to_right(Align::Center);
         ui.allocate_ui_with_layout(row, layout, |ui| {
@@ -294,7 +436,7 @@ impl Search {
                 action = Some(Action::Changed);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let any = self.count() > 0;
+                let any = scope.map_or(self.count() > 0, |s| s.any);
                 for (icon, hint, shortcut, a) in [
                     (Icon::Down, strings::NEXT_HIT, "Enter", Action::Next),
                     (
@@ -313,16 +455,18 @@ impl Search {
             });
         });
         ui.add_space(4.0);
-        ui.label(RichText::new(self.status(pages)).weak());
-        ui.add_space(4.0);
-        ui.separator();
-        if let Some(number) = self.list(ui) {
-            action = Some(Action::Choose(number));
-        }
         action
     }
 
-    fn field(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+    /// Shows the count and the list of this document's matches.
+    pub fn rest(&mut self, ui: &mut egui::Ui, pages: usize) -> Option<Action> {
+        ui.label(RichText::new(self.status(pages)).weak());
+        ui.add_space(4.0);
+        ui.separator();
+        self.list(ui).map(Action::Choose)
+    }
+
+    fn field(&mut self, ui: &mut egui::Ui, all: bool) -> Option<Action> {
         let mut action = None;
         let id = egui::Id::unique("search-field");
         // Before the field sees them, or Enter would take the keyboard away.
@@ -337,7 +481,11 @@ impl Search {
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.input)
                 .id(id)
-                .hint_text(strings::SEARCH_HINT)
+                .hint_text(if all {
+                    strings::SEARCH_HINT_ALL
+                } else {
+                    strings::SEARCH_HINT
+                })
                 .margin(egui::Margin {
                     left: 32,
                     right: 8,
@@ -373,34 +521,10 @@ impl Search {
         if self.indexed == Some(0) {
             return strings::NO_TEXT.into();
         }
-        if Query::new(&self.input, false).is_none() {
+        if !is_query(&self.input) {
             return String::new();
         }
-        let chosen_similar = self.chosen.and_then(|n| n.checked_sub(self.total));
-        let mut status = match (self.total, self.running) {
-            (0, true) => String::new(),
-            (0, false) if self.similar == 0 => return strings::NO_HITS.into(),
-            (0, false) => strings::NO_EXACT.into(),
-            (total, _) => {
-                let chosen = self.chosen.filter(|n| *n < total);
-                strings::hits(chosen.map(|n| n + 1), total, self.capped)
-            }
-        };
-        if self.similar > 0 {
-            if !status.is_empty() {
-                status.push_str(" · ");
-            }
-            let capped = self.similar >= MAX_SIMILAR;
-            let chosen = chosen_similar.map(|n| n + 1);
-            status.push_str(&strings::similar(chosen, self.similar, capped));
-        }
-        if self.running {
-            if !status.is_empty() {
-                status.push_str(" · ");
-            }
-            status.push_str(&strings::searching(self.searched, pages));
-        }
-        status
+        self.tally(pages).text()
     }
 
     fn list(&mut self, ui: &mut egui::Ui) -> Option<usize> {
@@ -423,18 +547,11 @@ impl Search {
         let output = area.show_rows(ui, ROW, rows, |ui, rows| {
             for row_number in rows {
                 if row_number == self.total && self.similar > 0 {
-                    let capped = self.similar >= MAX_SIMILAR;
-                    let text = strings::similar_title(self.similar, capped);
-                    title(ui, &text, self.total > 0);
+                    self.similar_heading(ui);
                     continue;
                 }
                 let number = row_number - usize::from(row_number > self.total);
-                let Some((found, _, words)) = self.locate(number) else {
-                    continue;
-                };
-                let chosen = self.chosen == Some(number);
-                let page = found.hits.page + 1;
-                if row(ui, chosen, page, found.hits.source.text(), words) {
+                if self.row(ui, number, true) {
                     clicked = Some(number);
                 }
             }
@@ -442,6 +559,78 @@ impl Search {
         Shown::store(ui.ctx(), (HITS, 0), &output);
         clicked
     }
+
+    /// The title above the matches that are not exact.
+    pub fn similar_heading(&self, ui: &mut egui::Ui) {
+        let text = strings::similar_title(self.similar, self.similar >= MAX_SIMILAR);
+        title(ui, &text, self.total > 0);
+    }
+
+    /// Match `number` in the list. Returns whether it was clicked.
+    pub fn row(&self, ui: &mut egui::Ui, number: usize, show_chosen: bool) -> bool {
+        let Some((found, _, words)) = self.locate(number) else {
+            return false;
+        };
+        let chosen = show_chosen && self.chosen == Some(number);
+        let page = found.hits.page + 1;
+        row(ui, chosen, page, found.hits.source.text(), words)
+    }
+}
+
+/// The name of a document and what was found in it, as high as a row.
+pub fn heading(ui: &mut egui::Ui, name: &str, count: &str, line_above: bool) {
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let label = format!("{name}: {count}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if line_above {
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        painter.hline(rect.x_range(), rect.top() + 2.0, line);
+    }
+    let medium = FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into()));
+    let format = TextFormat::simple(medium, visuals.strong_text_color());
+    let mut job = LayoutJob::single_section(name.to_owned(), format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+    let galley = painter.layout_job(job);
+    let cut = galley.elided;
+    let at = rect.min + vec2(8.0, 9.0);
+    painter.galley(at, galley, visuals.text_color());
+    painter.text(
+        at + vec2(0.0, 17.0),
+        egui::Align2::LEFT_TOP,
+        count,
+        FontId::proportional(12.0),
+        visuals.weak_text_color(),
+    );
+    if cut {
+        response.on_hover_text(name);
+    }
+}
+
+/// A row that changes the list. Returns whether it was clicked.
+pub fn link(ui: &mut egui::Ui, text: &str) -> bool {
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let visuals = ui.visuals();
+    let inner = rect.shrink2(vec2(0.0, 7.0));
+    if response.hovered() {
+        let fill = visuals.widgets.hovered.weak_bg_fill;
+        ui.painter().rect_filled(inner, 8.0, fill);
+    }
+    if response.has_focus() {
+        icons::focus_ring(ui.painter(), inner, visuals);
+    }
+    ui.painter().text(
+        rect.left_center() + vec2(8.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into())),
+        crate::theme::accent(visuals),
+    );
+    response.clicked()
 }
 
 /// A heading in the list, as high as a row.
@@ -615,6 +804,26 @@ mod tests {
         let long = of(&format!("{}x{}", "å".repeat(99), "ö".repeat(999)), "x");
         assert_eq!(long.0.chars().count(), BEFORE + 1);
         assert_eq!(long.2.chars().count(), AFTER);
+    }
+
+    #[test]
+    fn the_count_is_short_while_searching() {
+        let mut tally = Tally {
+            counts: Counts {
+                exact: 7026,
+                similar: 4,
+            },
+            searched: 58,
+            pages: 100,
+            running: true,
+            ..Default::default()
+        };
+        assert_eq!(tally.text(), "7\u{a0}026 träffar · söker, 58 %");
+        tally.running = false;
+        assert_eq!(tally.text(), "7\u{a0}026 träffar · 4 liknande");
+        tally.counts.exact = 0;
+        tally.running = true;
+        assert_eq!(tally.text(), "4 liknande · söker, 58 %");
     }
 
     #[test]

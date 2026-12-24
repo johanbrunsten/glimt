@@ -64,4 +64,4 @@ AI-sökning (varken extern eller lokal), chatt med dokument, molnsynk, användar
 
 ## Regler som behöver ändras först
 
-`CLAUDE.md` undantar i dag annotering, utskrift, OCR och sökning över flikar, och tillåter bara en inställningsfil på disk. Varje undantag ändras i samma gren som funktionen byggs i, med ett beslut i [`decisions.md`](decisions.md).
+`CLAUDE.md` undantar i dag annotering, utskrift och OCR, och tillåter bara en inställningsfil på disk. Varje undantag ändras i samma gren som funktionen byggs i, med ett beslut i [`decisions.md`](decisions.md).
