@@ -9,6 +9,7 @@ use eframe::egui::{
     self, text::LayoutJob, vec2, Align, Color32, FontId, Key, Layout, Modifiers, RichText, Sense,
     TextFormat,
 };
+use glimt_core::worker::MAX_SIMILAR;
 use glimt_core::{DocumentWorker, Hit, PageHits, Quad, Query, SearchProgress};
 use std::ops::Range;
 
@@ -32,6 +33,16 @@ struct Found {
     hits: PageHits,
     /// Number of matches on earlier pages.
     first: usize,
+    /// The same for those that are not exact.
+    first_similar: usize,
+}
+
+/// How a match is marked on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Chosen,
+    Exact,
+    Similar,
 }
 
 #[derive(Default)]
@@ -48,7 +59,9 @@ pub struct Search {
     running: bool,
     /// Sorted by page.
     found: Vec<Found>,
+    /// Exact matches. They are numbered first, from 0, and then the similar.
     total: usize,
+    similar: usize,
     searched: usize,
     capped: bool,
     /// The page the reader was on; the first match from there is chosen.
@@ -88,6 +101,7 @@ impl Search {
     fn clear(&mut self) {
         self.found.clear();
         self.total = 0;
+        self.similar = 0;
         self.searched = 0;
         self.capped = false;
         self.chosen = None;
@@ -105,39 +119,49 @@ impl Search {
         self.capped = progress.capped;
         self.running = !progress.finished;
         if !progress.found.is_empty() {
-            self.found.extend(
-                progress
-                    .found
-                    .into_iter()
-                    .map(|hits| Found { hits, first: 0 }),
-            );
+            self.found
+                .extend(progress.found.into_iter().map(|hits| Found {
+                    hits,
+                    first: 0,
+                    first_similar: 0,
+                }));
             self.found.sort_by_key(|f| f.hits.page);
-            self.total = 0;
+            (self.total, self.similar) = (0, 0);
             for found in &mut self.found {
-                found.first = self.total;
+                (found.first, found.first_similar) = (self.total, self.similar);
                 self.total += found.hits.hits.len();
+                self.similar += found.hits.similar.len();
             }
         }
         match chosen {
             // Matches on earlier pages change its number.
             Some((page, hit)) => {
-                self.chosen = self
-                    .found
-                    .iter()
-                    .find(|f| f.hits.page == page)
-                    .and_then(|f| Some(f.first + f.hits.hits.iter().position(|h| *h == hit)?));
+                self.chosen = self.on_page(page).and_then(|f| {
+                    let exact = f.hits.hits.iter().position(|h| *h == hit);
+                    let similar = || f.hits.similar.iter().position(|s| s.span == hit);
+                    exact
+                        .map(|i| f.first + i)
+                        .or_else(|| Some(self.total + f.first_similar + similar()?))
+                });
             }
             None => self.choose_first(progress.in_order, pages),
         }
     }
 
     /// Chooses the first match from where the reader was, once it is
-    /// certain that there is none before it.
+    /// certain that there is none before it. One that is only similar has to
+    /// wait until there is no exact one anywhere.
     fn choose_first(&mut self, in_order: usize, pages: usize) {
         let distance = |f: &Found| (f.hits.page + pages - self.from) % pages.max(1);
-        let nearest = self.found.iter().min_by_key(|f| distance(f));
-        if let Some(found) = nearest.filter(|f| distance(f) < in_order || !self.running) {
-            self.choose(found.first);
+        let exact = self.found.iter().filter(|f| !f.hits.hits.is_empty());
+        if let Some(found) = exact.min_by_key(|f| distance(f)) {
+            if distance(found) < in_order || !self.running {
+                self.choose(found.first);
+            }
+        } else if !self.running {
+            if let Some(found) = self.found.iter().min_by_key(|f| distance(f)) {
+                self.choose(found.first_similar);
+            }
         }
     }
 
@@ -157,11 +181,17 @@ impl Search {
 
     /// The next or previous match, starting over at the end.
     pub fn step(&mut self, forward: bool) {
-        let Some(chosen) = self.chosen.filter(|_| self.total > 0) else {
+        let all = self.count();
+        let Some(chosen) = self.chosen.filter(|_| all > 0) else {
             return;
         };
-        let step = if forward { 1 } else { self.total - 1 };
-        self.choose((chosen + step) % self.total);
+        let step = if forward { 1 } else { all - 1 };
+        self.choose((chosen + step) % all);
+    }
+
+    /// All matches, of both kinds.
+    fn count(&self) -> usize {
+        self.total + self.similar
     }
 
     /// Whether the search found something on `page`.
@@ -177,14 +207,28 @@ impl Search {
         self.found.get(i)
     }
 
-    fn locate(&self, number: usize) -> Option<(&Found, Hit)> {
+    /// Where a match is, and the words to mark in it.
+    fn locate(&self, number: usize) -> Option<(&Found, Hit, &[Hit])> {
+        // Pages without any have the same number as the next page.
+        if let Some(number) = number.checked_sub(self.total) {
+            let i = self.found.partition_point(|f| f.first_similar <= number);
+            let found = self.found.get(i.checked_sub(1)?)?;
+            let similar = found.hits.similar.get(number - found.first_similar)?;
+            return Some((found, similar.span, &similar.words));
+        }
         let i = self.found.partition_point(|f| f.first <= number);
         let found = self.found.get(i.checked_sub(1)?)?;
-        Some((found, *found.hits.hits.get(number - found.first)?))
+        let hit = found.hits.hits.get(number - found.first)?;
+        Some((found, *hit, std::slice::from_ref(hit)))
     }
 
     fn hit(&self, number: usize) -> Option<(usize, Hit)> {
-        self.locate(number).map(|(f, hit)| (f.hits.page, hit))
+        self.locate(number).map(|(f, hit, _)| (f.hits.page, hit))
+    }
+
+    #[cfg(test)]
+    pub fn similar(&self) -> usize {
+        self.similar
     }
 
     /// (number of the chosen match from 1, number of matches).
@@ -206,18 +250,29 @@ impl Search {
         Some((page, quads))
     }
 
-    /// The areas to mark on `page`, and whether each is the chosen match.
-    pub fn marks(&self, page: usize, texts: &Texts) -> Vec<(Quad, bool)> {
+    /// The areas to mark on `page`.
+    pub fn marks(&self, page: usize, texts: &Texts) -> Vec<(Quad, Mark)> {
         let (Some(found), Some(text)) = (self.on_page(page), texts.get(page)) else {
             return Vec::new();
         };
-        let chosen = self.chosen.and_then(|n| n.checked_sub(found.first));
+        let mark = |number: usize, other: Mark| {
+            if self.chosen == Some(number) {
+                Mark::Chosen
+            } else {
+                other
+            }
+        };
         let hits = found.hits.hits.iter().enumerate();
-        hits.flat_map(|(i, hit)| {
-            let quads = text.quads(hit.range()).into_iter();
-            quads.map(move |q| (q, Some(i) == chosen))
-        })
-        .collect()
+        let exact = hits.map(|(i, hit)| (*hit, mark(found.first + i, Mark::Exact)));
+        let similar = found.hits.similar.iter().enumerate();
+        let similar = similar.flat_map(|(i, s)| {
+            let mark = mark(self.total + found.first_similar + i, Mark::Similar);
+            s.words.iter().map(move |word| (*word, mark))
+        });
+        exact
+            .chain(similar)
+            .flat_map(|(hit, mark)| text.quads(hit.range()).into_iter().map(move |q| (q, mark)))
+            .collect()
     }
 
     /// Shows the panel. Returns what the reader did.
@@ -233,12 +288,13 @@ impl Search {
             let whole = ui.scope(|ui| {
                 crate::theme::outline_choices(ui);
                 ui.checkbox(&mut self.whole_words, strings::WHOLE_WORDS)
+                    .on_hover_text(strings::WHOLE_WORDS_HINT)
             });
             if whole.inner.changed() {
                 action = Some(Action::Changed);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let any = self.total > 0;
+                let any = self.count() > 0;
                 for (icon, hint, shortcut, a) in [
                     (Icon::Down, strings::NEXT_HIT, "Enter", Action::Next),
                     (
@@ -320,11 +376,24 @@ impl Search {
         if Query::new(&self.input, false).is_none() {
             return String::new();
         }
+        let chosen_similar = self.chosen.and_then(|n| n.checked_sub(self.total));
         let mut status = match (self.total, self.running) {
             (0, true) => String::new(),
-            (0, false) => return strings::NO_HITS.into(),
-            (total, _) => strings::hits(self.chosen.map(|n| n + 1), total, self.capped),
+            (0, false) if self.similar == 0 => return strings::NO_HITS.into(),
+            (0, false) => strings::NO_EXACT.into(),
+            (total, _) => {
+                let chosen = self.chosen.filter(|n| *n < total);
+                strings::hits(chosen.map(|n| n + 1), total, self.capped)
+            }
         };
+        if self.similar > 0 {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            let capped = self.similar >= MAX_SIMILAR;
+            let chosen = chosen_similar.map(|n| n + 1);
+            status.push_str(&strings::similar(chosen, self.similar, capped));
+        }
         if self.running {
             if !status.is_empty() {
                 status.push_str(" · ");
@@ -337,25 +406,35 @@ impl Search {
     fn list(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let mut clicked = None;
         ui.spacing_mut().item_spacing.y = 0.0;
+        // The similar ones have a title of their own above them.
+        let rows = self.count() + usize::from(self.similar > 0);
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
         if std::mem::take(&mut self.scroll_list) {
             let shown = Shown::load(ui.ctx(), (HITS, 0)).unwrap_or(Shown {
                 offset: 0.0,
                 height: ui.available_height(),
             });
-            let offset = self.chosen.and_then(|n| shown.reveal(n, ROW, self.total));
+            let row = self.chosen.map(|n| n + usize::from(n >= self.total));
+            let offset = row.and_then(|row| shown.reveal(row, ROW, rows));
             if let Some(offset) = offset {
                 area = area.vertical_scroll_offset(offset);
             }
         }
-        let output = area.show_rows(ui, ROW, self.total, |ui, rows| {
-            for number in rows {
-                let Some((found, hit)) = self.locate(number) else {
+        let output = area.show_rows(ui, ROW, rows, |ui, rows| {
+            for row_number in rows {
+                if row_number == self.total && self.similar > 0 {
+                    let capped = self.similar >= MAX_SIMILAR;
+                    let text = strings::similar_title(self.similar, capped);
+                    title(ui, &text, self.total > 0);
+                    continue;
+                }
+                let number = row_number - usize::from(row_number > self.total);
+                let Some((found, _, words)) = self.locate(number) else {
                     continue;
                 };
                 let chosen = self.chosen == Some(number);
                 let page = found.hits.page + 1;
-                if row(ui, chosen, page, found.hits.source.text(), hit) {
+                if row(ui, chosen, page, found.hits.source.text(), words) {
                     clicked = Some(number);
                 }
             }
@@ -365,12 +444,33 @@ impl Search {
     }
 }
 
-/// One match in the list: page number and the text around it.
-fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bool {
+/// A heading in the list, as high as a row.
+fn title(ui: &mut egui::Ui, text: &str, line_above: bool) {
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let visuals = ui.visuals();
+    if line_above {
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        ui.painter().hline(rect.x_range(), rect.top() + 10.0, line);
+    }
+    ui.painter().text(
+        rect.left_bottom() + vec2(8.0, -6.0),
+        egui::Align2::LEFT_BOTTOM,
+        text,
+        FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into())),
+        visuals.text_color(),
+    );
+}
+
+/// One match in the list: page number and the text around it, with `words`
+/// marked.
+fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, words: &[Hit]) -> bool {
     let size = vec2(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let (before, found, after) = snippet(text, hit);
-    let label = format!("{} {page}: {before}{found}{after}", strings::PAGE);
+    let parts = snippet(text, words);
+    let line: String = parts.iter().map(|(part, _)| part.as_str()).collect();
+    let label = format!("{} {page}: {line}", strings::PAGE);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label.clone())
     });
@@ -409,18 +509,23 @@ fn row(ui: &mut egui::Ui, chosen: bool, page: usize, text: &str, hit: Hit) -> bo
         underline: egui::Stroke::new(1.5, crate::theme::accent(visuals)),
         ..Default::default()
     };
-    job.append(&before, 0.0, plain.clone());
-    job.append(&found, 0.0, marked);
-    job.append(&after, 0.0, plain);
+    for (part, is_word) in &parts {
+        let format = if *is_word { &marked } else { &plain };
+        job.append(part, 0.0, format.clone());
+    }
     job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width());
     let galley = painter.layout_job(job);
     painter.galley(inner.min + vec2(0.0, 16.0), galley, normal);
     response.clicked()
 }
 
-/// A match with the text around it, on one line.
-fn snippet(text: &str, hit: Hit) -> (String, String, String) {
-    let (start, end) = (hit.start as usize, hit.end as usize);
+/// A match with the text around it, on one line: the parts, and whether each
+/// is one of `words`.
+fn snippet(text: &str, words: &[Hit]) -> Vec<(String, bool)> {
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return Vec::new();
+    };
+    let (start, end) = (first.start as usize, last.end as usize);
     let part = |range: Range<usize>| text.get(range).unwrap_or_default();
     let one_line = |s: &str| {
         let mut line = String::new();
@@ -437,13 +542,16 @@ fn snippet(text: &str, hit: Hit) -> (String, String, String) {
     let from = head
         .char_indices()
         .rev()
-        .nth(BEFORE - 1)
+        .nth(if words.len() > 1 { 0 } else { BEFORE - 1 })
         .map_or(0, |(i, _)| i);
     let mut before = one_line(&head[from..]);
     if from > 0 {
         // Not from the middle of a word, if there is a whole one.
         if let Some(space) = before.trim_end().find(' ') {
             before.drain(..=space);
+        }
+        if before.trim().is_empty() {
+            before.clear();
         }
         before.insert(0, '…');
     }
@@ -452,11 +560,32 @@ fn snippet(text: &str, hit: Hit) -> (String, String, String) {
         .char_indices()
         .nth(AFTER)
         .map_or(tail.len(), |(i, _)| i);
-    (
-        before.trim_start().to_owned(),
-        one_line(part(start..end)),
-        one_line(&tail[..to]).trim_end().to_owned(),
-    )
+    let mut out = vec![(before.trim_start().to_owned(), false)];
+    let mut at = start;
+    for word in words {
+        let (from, to) = (word.start as usize, word.end as usize);
+        if at < from {
+            out.push((between(&one_line(part(at..from))), false));
+        }
+        out.push((one_line(part(from..to)), true));
+        at = to;
+    }
+    out.push((one_line(&tail[..to]).trim_end().to_owned(), false));
+    out
+}
+
+/// Shortens what is between two words, so that both can be seen.
+fn between(text: &str) -> String {
+    const MOST: usize = 14;
+    if text.chars().count() <= MOST {
+        return text.to_owned();
+    }
+    let head = text.char_indices().nth(MOST / 2).map_or(0, |(i, _)| i);
+    let tail = text.char_indices().nth_back(MOST / 2).map_or(0, |(i, _)| i);
+    // At whole words, if there are any.
+    let head = text[..head].rfind(' ').map_or(head, |i| i + 1);
+    let tail = text[tail..].find(' ').map_or(tail, |i| tail + i);
+    format!("{}…{}", &text[..head], &text[tail..])
 }
 
 #[cfg(test)]
@@ -468,7 +597,9 @@ mod tests {
     fn of(text: &str, query: &str) -> (String, String, String) {
         let page = IndexedPage::new(text.to_owned());
         let query = Query::new(query, false).unwrap_or_else(|| panic!("query"));
-        snippet(text, page.search(&query, 1)[0])
+        let mut parts = snippet(text, &page.search(&query, 1)).into_iter();
+        let mut next = || parts.next().unwrap_or_default().0;
+        (next(), next(), next())
     }
 
     #[test]
@@ -486,6 +617,76 @@ mod tests {
         assert_eq!(long.2.chars().count(), AFTER);
     }
 
+    #[test]
+    fn snippets_of_several_words() {
+        let text = "En mätning som gjordes under hela den långa sommaren av allt flöde i ån";
+        let page = IndexedPage::new(text.to_owned());
+        let query = Query::new("flöde mätning", false).unwrap_or_else(|| panic!("query"));
+        let parts = snippet(text, &page.similar(&query, &[], 1)[0].words);
+        let line: String = parts.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(line, "…mätning som … allt flöde i ån");
+        let marked = parts.iter().filter(|(_, m)| *m).map(|(p, _)| p.as_str());
+        assert_eq!(marked.collect::<Vec<_>>(), ["mätning", "flöde"]);
+    }
+
+    /// Exact matches come first, whatever page they are on.
+    #[test]
+    fn similar_ones_come_after_the_exact() {
+        let query = Query::new("avlopp", false).unwrap_or_else(|| panic!("query"));
+        let found = |page: usize, text: &str| {
+            let source = Arc::new(IndexedPage::new(text.into()));
+            let hits = source.search(&query, 10);
+            let similar = source.similar(&query, &hits, 10);
+            PageHits {
+                page,
+                source,
+                hits,
+                similar,
+            }
+        };
+        let report = |found, searched| SearchProgress {
+            id: 0,
+            found,
+            searched,
+            in_order: searched,
+            finished: searched == 10,
+            capped: false,
+        };
+        let mut s = Search {
+            input: "avlopp".into(),
+            running: true,
+            ..Search::default()
+        };
+        // Only a similar one so far: there may be an exact one later.
+        s.receive(report(vec![found(0, "avlop")], 1), 10);
+        assert_eq!((s.position(), s.similar(), s.reveal), ((0, 0), 1, None));
+        let more = vec![found(3, "avlopp"), found(4, "avlop avlopp avlepp")];
+        s.receive(report(more, 10), 10);
+        assert_eq!((s.position(), s.similar()), ((1, 2), 3));
+        assert_eq!(s.status(10), "1 av 2 · 3 liknande");
+        let mut pages = Vec::new();
+        for _ in 0..5 {
+            pages.push(s.reveal.map(|r| r.0));
+            s.step(true);
+        }
+        assert_eq!(pages, [Some(3), Some(4), Some(0), Some(4), Some(4)]);
+        assert_eq!(s.position().0, 1, "round to the first");
+        s.step(false);
+        assert_eq!(s.status(10), "2 träffar · liknande 3 av 3");
+        // A chosen similar one stays chosen when there are more exact ones.
+        s.receive(report(vec![found(1, "avlopp")], 10), 10);
+        assert_eq!(s.status(10), "3 träffar · liknande 3 av 3");
+        // Without any exact one, the nearest similar is chosen.
+        let mut s = Search {
+            input: "avlopp".into(),
+            from: 5,
+            ..Search::default()
+        };
+        s.receive(report(vec![found(2, "avlop"), found(7, "avlepp")], 10), 10);
+        assert_eq!(s.reveal.map(|r| r.0), Some(7));
+        assert_eq!(s.status(10), "Inga exakta · liknande 2 av 2");
+    }
+
     fn progress(id: u64, pages: &[usize], searched: usize, in_order: usize) -> SearchProgress {
         let query = Query::new("a", false).unwrap_or_else(|| panic!("query"));
         let found = pages.iter().map(|page| {
@@ -495,6 +696,7 @@ mod tests {
                 page: *page,
                 source,
                 hits,
+                similar: Vec::new(),
             }
         });
         SearchProgress {

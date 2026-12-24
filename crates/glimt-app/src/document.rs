@@ -3,7 +3,7 @@
 
 use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
-use crate::search::{Action, Search};
+use crate::search::{Action, Mark, Search};
 use crate::selection::{Drag, Selection, Unit};
 use crate::state::StartZoom;
 use crate::state::{file_version, Fingerprint};
@@ -661,7 +661,7 @@ impl Document {
     }
 
     #[cfg(test)]
-    pub fn marks(&self, page: usize) -> Vec<(Quad, bool)> {
+    pub fn marks(&self, page: usize) -> Vec<(Quad, Mark)> {
         self.search.marks(page, &self.texts)
     }
 
@@ -1151,18 +1151,23 @@ impl Document {
                 painter.add(Shape::convex_polygon(points, SELECTED, Stroke::NONE));
             }
         }
-        for (quad, chosen) in self.search.marks(page, &self.texts) {
+        for (quad, mark) in self.search.marks(page, &self.texts) {
             let points = quad.0.map(|(x, y)| corner + vec2(x, y) * zoom).to_vec();
             // Faint enough that the text keeps its contrast.
-            let (fill, stroke) = if chosen {
-                let edge = if mode == PageMode::Inverted {
-                    MATCH
-                } else {
-                    Color32::from_rgb(0x9A, 0x5B, 0x00)
-                };
-                (MATCH.gamma_multiply(0.4), Stroke::new(2.0, edge))
+            let edge = if mode == PageMode::Inverted {
+                MATCH
             } else {
-                (MATCH.gamma_multiply(0.3), Stroke::NONE)
+                Color32::from_rgb(0x9A, 0x5B, 0x00)
+            };
+            let (fill, stroke) = match mark {
+                Mark::Chosen => (MATCH.gamma_multiply(0.4), Stroke::new(2.0, edge)),
+                Mark::Exact => (MATCH.gamma_multiply(0.3), Stroke::NONE),
+                // An outline, not only a weaker colour.
+                // Thinner on small pages, or it would stand out the most.
+                Mark::Similar => {
+                    let edge = Stroke::new(zoom.clamp(0.4, 1.0), edge.gamma_multiply(0.6));
+                    (MATCH.gamma_multiply(0.1), edge)
+                }
             };
             painter.add(Shape::convex_polygon(points, fill, stroke));
         }

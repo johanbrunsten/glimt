@@ -25,6 +25,7 @@ use crate::engine::{
     PreparedPage, RgbaImage, Source,
 };
 use crate::index::{Hit, IndexedPage, Query};
+use crate::similar::Similar;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ const SIZE_BATCH: usize = 64;
 const TEXT_QUEUE: usize = 4;
 /// A search stops here; no reader goes through more.
 pub const MAX_HITS: usize = 100_000;
+/// The same for what nearly matches.
+pub const MAX_SIMILAR: usize = 10_000;
 /// Pages taken by the search thread at a time, and the longest it goes
 /// without reporting.
 const SEARCH_BATCH: usize = 64;
@@ -164,12 +167,14 @@ pub enum Event {
     Failed(EngineError),
 }
 
-/// The matches on one page, in reading order; at least one.
+/// The matches on one page, in reading order; at least one of either kind.
 #[derive(Debug, Clone)]
 pub struct PageHits {
     pub page: usize,
     pub source: Arc<IndexedPage>,
     pub hits: Vec<Hit>,
+    /// What nearly matches.
+    pub similar: Vec<Similar>,
 }
 
 #[derive(Debug)]
@@ -1146,6 +1151,7 @@ struct Progress {
     count: usize,
     in_order: usize,
     hits: usize,
+    similar: usize,
     finished: bool,
     reported: bool,
 }
@@ -1160,6 +1166,7 @@ impl Progress {
             count: 0,
             in_order: 0,
             hits: 0,
+            similar: 0,
             finished: false,
             reported: false,
         }
@@ -1238,11 +1245,27 @@ fn search_pages(
             return None;
         }
         let room = MAX_HITS - progress.hits;
-        let hits = guarded(|| Ok(source.search(&progress.query, room))).unwrap_or_default();
+        let room_similar = MAX_SIMILAR - progress.similar;
+        let (hits, similar) = guarded(|| {
+            let hits = source.search(&progress.query, room);
+            let similar = if room_similar > 0 && hits.len() < room {
+                source.similar(&progress.query, &hits, room_similar)
+            } else {
+                Vec::new()
+            };
+            Ok((hits, similar))
+        })
+        .unwrap_or_default();
         progress.hits += hits.len();
+        progress.similar += similar.len();
         progress.done_with(page);
-        if !hits.is_empty() {
-            found.push(PageHits { page, source, hits });
+        if !hits.is_empty() || !similar.is_empty() {
+            found.push(PageHits {
+                page,
+                source,
+                hits,
+                similar,
+            });
         }
         if progress.hits == MAX_HITS || started.elapsed() >= REPORT_EVERY {
             break;

@@ -305,15 +305,20 @@ pub fn search(path: &Path, text: &str) -> Result<(), String> {
     }
     // "e" is about as common as it gets.
     for (name, text) in [("search", text), ("search_common", "e")] {
-        let (mut times, mut hits) = (Vec::new(), 0);
+        let (mut times, mut hits, mut similar) = (Vec::new(), 0, 0);
         for _ in 0..RUNS {
             let started = Instant::now();
             let id = worker.search(Some(query(text)?), 0);
-            hits = 0;
+            (hits, similar) = (0, 0);
             loop {
                 if let Event::Search(progress) = wait(&worker)? {
                     if progress.id == id {
                         hits += progress.found.iter().map(|p| p.hits.len()).sum::<usize>();
+                        similar += progress
+                            .found
+                            .iter()
+                            .map(|p| p.similar.len())
+                            .sum::<usize>();
                         if progress.finished {
                             break;
                         }
@@ -323,7 +328,9 @@ pub fn search(path: &Path, text: &str) -> Result<(), String> {
             times.push(ms(started.elapsed()));
         }
         if let Some((_, median, max)) = summary(&times) {
-            println!("{name} median={median:.2} ms max={max:.2} hits={hits} n={RUNS}");
+            println!(
+                "{name} median={median:.2} ms max={max:.2} hits={hits} similar={similar} n={RUNS}"
+            );
         }
     }
     Ok(())

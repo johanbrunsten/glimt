@@ -13,7 +13,10 @@
 //! Limitation: accents are only combined with their letter if they follow it
 //! in the text. Some old PDFs place them as separate characters elsewhere.
 //! Matches do not continue on the next page.
+//!
+//! What only nearly matches is found by `similar.rs`.
 
+use crate::similar::{Pattern, Similar};
 use std::iter::once;
 use std::ops::Range;
 use unicode_normalization::char::canonical_combining_class;
@@ -37,6 +40,7 @@ impl Hit {
 pub struct Query {
     folded: String,
     whole_words: bool,
+    similar: Option<Pattern>,
 }
 
 impl Query {
@@ -47,6 +51,7 @@ impl Query {
         (!folded.is_empty()).then(|| Self {
             folded: folded.to_owned(),
             whole_words,
+            similar: Pattern::new(folded, whole_words),
         })
     }
 }
@@ -68,7 +73,7 @@ struct Folded {
     hyphens: Vec<u32>,
 }
 
-fn is_hyphen(c: char) -> bool {
+pub(crate) fn is_hyphen(c: char) -> bool {
     matches!(c, '-' | '\u{2010}' | '\u{2011}')
 }
 
@@ -80,7 +85,7 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
@@ -287,6 +292,20 @@ impl IndexedPage {
         hits
     }
 
+    /// The first `limit` places that nearly match, without those in `exact`,
+    /// which is what [`Self::search`] found.
+    pub fn similar(&self, query: &Query, exact: &[Hit], limit: usize) -> Vec<Similar> {
+        let Some(pattern) = &query.similar else {
+            return Vec::new();
+        };
+        pattern.find(&self.folded.text, limit, |word| {
+            let hit = self.hit(word);
+            let next = exact.partition_point(|e| e.end <= hit.start);
+            let free = exact.get(next).is_none_or(|e| e.start >= hit.end);
+            free.then_some(hit)
+        })
+    }
+
     fn hit(&self, found: Range<usize>) -> Hit {
         let last = self.folded.text[found.clone()]
             .char_indices()
@@ -440,6 +459,13 @@ mod tests {
                     assert!(hit.start >= last || hit.end >= last);
                     assert!(text.get(hit.start as usize..hit.end as usize).is_some());
                     last = hit.end;
+                }
+                let exact = page.search(&query, 100);
+                for hit in page.similar(&query, &exact, 100) {
+                    for word in hit.words.iter().chain([&hit.span]) {
+                        assert!(word.start < word.end, "{text:?} {query:?}");
+                        assert!(text.get(word.start as usize..word.end as usize).is_some());
+                    }
                 }
             }
         }
