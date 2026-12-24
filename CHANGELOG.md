@@ -4,13 +4,19 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ## [Unreleased]
 
+### Nytt
+- Inställningsfönster: Cmd+, på macOS, Ctrl+, eller knappen "…" på Windows. Där väljer du återöppning av flikar, zoom i nya dokument, sidopanelen vid start, utseende, mindre rörelse och vad Glimt sparar.
+- Kopierad text kan delas mellan dina egna enheter med samma konto, om du slår på det. Det är avstängt från början, och en varning visas först.
+- Knappen "Rensa historik" tar bort senaste filer och läsplatser.
+- Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser och återöppning av flikar.
+
 ### Ändrat
 - Flikar som inte är aktiva har en svag ram, så att det syns att de är flikar.
 - När alla flikar inte får plats visar en nedåtpil en lista över alla öppna dokument med hela namnen, och raden tonas ut i kanten där det finns fler.
 - Vanligt mushjul rullar flikraden när pekaren är över den.
 
 ### Skydd för känsliga dokument
-- Kopierad text stannar på datorn. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
+- Kopierad text stannar på datorn som förval. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
 - macOS: systemet nekar Glimt nätet så länge programmet är igång.
 - Windows: öppna flikar, senaste filer och läspositioner ligger i en mapp som stannar på datorn, även på arbetsplatser där inställningar kopieras till en server. Det som redan finns flyttas vid första starten.
 - Windows: de flesta krascher ger ingen kraschrapport, och övriga görs utan den del av minnet där dokument ligger.

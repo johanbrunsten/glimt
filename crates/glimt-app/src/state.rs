@@ -15,6 +15,7 @@
 
 use crate::look::PageMode;
 use crate::panel::Panel;
+use crate::policy::Locks;
 use crate::view::{Fit, Place};
 use eframe::egui::{pos2, vec2, Pos2, ThemePreference, Vec2};
 use glimt_core::FileStamp;
@@ -71,11 +72,84 @@ pub struct Read {
     pub place: Place,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct State {
+/// The zoom of a document that has not been read before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartZoom {
+    Width,
+    Page,
+    Actual,
+}
+
+/// What the reader has chosen. Says nothing about documents.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Choices {
     pub theme: ThemePreference,
     /// `None` follows the theme.
     pub pages: Option<PageMode>,
+    /// Whether the recent files are kept at all.
+    pub show_recent: bool,
+    /// Whether it is kept where in each file the reader was.
+    pub places: bool,
+    /// Whether the tabs come back the next time.
+    pub reopen: bool,
+    /// Whether the system may pass copied text on to other devices.
+    pub share: bool,
+    /// Less motion than the system asks for.
+    pub still: bool,
+    pub zoom: StartZoom,
+    /// Whether the side panel is open at the start. `None`: as it was.
+    pub start_panel: Option<bool>,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            pages: None,
+            show_recent: true,
+            places: true,
+            reopen: true,
+            share: false,
+            still: false,
+            zoom: StartZoom::Width,
+            start_panel: None,
+        }
+    }
+}
+
+impl Choices {
+    /// What to write when the file on disk says `disk`: what was changed here
+    /// since `before`, and else what another Glimt may have changed.
+    fn merged(self, before: Self, disk: Self) -> Self {
+        fn pick<T: PartialEq>(now: T, before: T, disk: T) -> T {
+            if now == before {
+                disk
+            } else {
+                now
+            }
+        }
+        Self {
+            theme: pick(self.theme, before.theme, disk.theme),
+            pages: pick(self.pages, before.pages, disk.pages),
+            show_recent: pick(self.show_recent, before.show_recent, disk.show_recent),
+            places: pick(self.places, before.places, disk.places),
+            reopen: pick(self.reopen, before.reopen, disk.reopen),
+            share: pick(self.share, before.share, disk.share),
+            still: pick(self.still, before.still, disk.still),
+            zoom: pick(self.zoom, before.zoom, disk.zoom),
+            start_panel: pick(self.start_panel, before.start_panel, disk.start_panel),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    pub choices: Choices,
+    /// What the organisation has turned off. Never written.
+    pub locks: Locks,
+    /// When the history was last cleared, in seconds since 1970. What is
+    /// older is not kept, even if another Glimt still has it.
+    pub cleared: u64,
     pub panel: Option<Panel>,
     /// Only what the reader has chosen.
     pub panel_width: Option<f32>,
@@ -88,26 +162,6 @@ pub struct State {
     pub files: Vec<Read>,
     /// Paths, the latest first.
     pub recent: Vec<String>,
-    /// Whether `recent` is kept at all.
-    pub show_recent: bool,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            theme: ThemePreference::System,
-            pages: None,
-            panel: None,
-            panel_width: None,
-            window: None,
-            tabs: Vec::new(),
-            active: 0,
-            restoring: false,
-            files: Vec::new(),
-            recent: Vec::new(),
-            show_recent: true,
-        }
-    }
 }
 
 const THEMES: [(&str, ThemePreference); 3] = [
@@ -119,6 +173,23 @@ const MODES: [(&str, PageMode); 3] = [
     ("normal", PageMode::Normal),
     ("inverted", PageMode::Inverted),
     ("sepia", PageMode::Sepia),
+];
+const ZOOMS: [(&str, StartZoom); 3] = [
+    ("width", StartZoom::Width),
+    ("page", StartZoom::Page),
+    ("actual", StartZoom::Actual),
+];
+/// The names of what is in [`Choices`].
+const CHOICES: [&str; 9] = [
+    "theme",
+    "pages",
+    "recent-list",
+    "places",
+    "reopen",
+    "share-copied",
+    "motion",
+    "start-zoom",
+    "start-panel",
 ];
 /// The search panel is not remembered, since the search is not.
 const PANELS: [(&str, Panel); 2] = [("pages", Panel::Pages), ("outline", Panel::Outline)];
@@ -155,8 +226,10 @@ impl State {
         for line in text.lines() {
             let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
             match name {
-                "theme" => state.theme = value(&THEMES, rest).unwrap_or(state.theme),
-                "pages" => state.pages = value(&MODES, rest),
+                "theme" => {
+                    state.choices.theme = value(&THEMES, rest).unwrap_or(state.choices.theme)
+                }
+                "pages" => state.choices.pages = value(&MODES, rest),
                 "panel" => state.panel = value(&PANELS, rest),
                 "panel-width" => {
                     let width = rest.parse().ok().filter(|w: &f32| w.is_finite());
@@ -176,7 +249,20 @@ impl State {
                         state.recent.push(path);
                     }
                 }
-                "recent-list" => state.show_recent = rest != "off",
+                "recent-list" => state.choices.show_recent = rest != "off",
+                // Each stays as it is by default unless the text is exact.
+                "places" => state.choices.places = rest != "off",
+                "reopen" => state.choices.reopen = rest != "off",
+                "share-copied" => state.choices.share = rest == "on",
+                "motion" => state.choices.still = rest == "less",
+                "start-zoom" => {
+                    let zoom = value(&ZOOMS, rest);
+                    state.choices.zoom = zoom.unwrap_or(state.choices.zoom);
+                }
+                "start-panel" => {
+                    state.choices.start_panel = value(&[("open", true), ("closed", false)], rest);
+                }
+                "cleared" => state.cleared = rest.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -196,14 +282,32 @@ impl State {
 
     /// Choices, which say nothing about documents.
     fn write_choices(&self, out: &mut String) -> std::fmt::Result {
-        if let Some(name) = name(&THEMES, &self.theme) {
+        let c = &self.choices;
+        if let Some(name) = name(&THEMES, &c.theme) {
             writeln!(out, "theme {name}")?;
         }
-        if let Some(name) = self.pages.and_then(|p| name(&MODES, &p)) {
+        if let Some(name) = c.pages.and_then(|p| name(&MODES, &p)) {
             writeln!(out, "pages {name}")?;
         }
-        if !self.show_recent {
-            writeln!(out, "recent-list off")?;
+        let start_zoom = match c.zoom {
+            StartZoom::Width => None,
+            StartZoom::Page => Some("page"),
+            StartZoom::Actual => Some("actual"),
+        };
+        let start_panel = c.start_panel.map(|on| if on { "open" } else { "closed" });
+        // Only what differs from the default.
+        for (name, value) in [
+            ("recent-list", (!c.show_recent).then_some("off")),
+            ("places", (!c.places).then_some("off")),
+            ("reopen", (!c.reopen).then_some("off")),
+            ("share-copied", c.share.then_some("on")),
+            ("motion", c.still.then_some("less")),
+            ("start-zoom", start_zoom),
+            ("start-panel", start_panel),
+        ] {
+            if let Some(value) = value {
+                writeln!(out, "{name} {value}")?;
+            }
         }
         Ok(())
     }
@@ -222,6 +326,9 @@ impl State {
                 write!(out, " {} {}", p.x, p.y)?;
             }
             writeln!(out)?;
+        }
+        if self.cleared > 0 {
+            writeln!(out, "cleared {}", self.cleared)?;
         }
         if self.restoring {
             writeln!(out, "restoring")?;
@@ -242,13 +349,42 @@ impl State {
         Ok(())
     }
 
-    /// One entry per file, the latest first, and not too many.
-    fn tidy(&mut self) {
+    /// What applies: the reader's choice, unless the organisation has turned
+    /// it off.
+    pub fn keeps_recent(&self) -> bool {
+        self.choices.show_recent && !self.locks.recent
+    }
+
+    pub fn keeps_places(&self) -> bool {
+        self.choices.places && !self.locks.places
+    }
+
+    pub fn reopens(&self) -> bool {
+        self.choices.reopen && !self.locks.reopen
+    }
+
+    pub fn shares(&self) -> bool {
+        self.choices.share && !self.locks.share
+    }
+
+    /// One entry per file, the latest first, and not too many. Nothing that
+    /// is not to be kept.
+    pub fn tidy(&mut self) {
+        let cleared = self.cleared;
+        self.files.retain(|f| f.used > cleared);
+        if !self.keeps_places() {
+            self.files.clear();
+        }
+        if !self.reopens() {
+            self.tabs.clear();
+            self.active = 0;
+            self.restoring = false;
+        }
         self.files.sort_by_key(|f| std::cmp::Reverse(f.used));
         let mut seen = HashSet::new();
         self.files.retain(|f| seen.insert(f.key));
         self.files.truncate(MAX_FILES);
-        if self.show_recent {
+        if self.keeps_recent() {
             let mut seen = HashSet::new();
             self.recent.retain(|p| seen.insert(p.clone()));
             self.recent.truncate(MAX_RECENT);
@@ -260,10 +396,18 @@ impl State {
     /// What to write when the file on disk says `disk`. Another Glimt may
     /// have written there (on Windows each opened file starts one). If `own`
     /// is false, only the files read here are added.
-    fn merged(mut self, disk: Self, own: bool) -> Self {
+    fn merged(mut self, disk: Self, own: bool, before: Choices) -> Self {
+        let choices = self.choices.merged(before, disk.choices);
+        let (cleared, locks) = (self.cleared.max(disk.cleared), self.locks);
+        if disk.cleared > self.cleared {
+            // Another Glimt was told to forget.
+            self.recent.clear();
+        }
         // Sorting is stable: at the same second, what is known here wins.
         self.files.extend(disk.files.iter().cloned());
-        self.recent.extend(disk.recent.iter().cloned());
+        if disk.cleared == cleared {
+            self.recent.extend(disk.recent.iter().cloned());
+        }
         if !own {
             self = Self {
                 files: self.files,
@@ -271,6 +415,9 @@ impl State {
                 ..disk
             };
         }
+        self.choices = choices;
+        self.cleared = cleared;
+        self.locks = locks;
         self.tidy();
         self
     }
@@ -415,9 +562,7 @@ impl Files {
             return first;
         };
         let mut state = State::parse(&text);
-        state.theme = first.theme;
-        state.pages = first.pages;
-        state.show_recent = first.show_recent;
+        state.choices = first.choices;
         // From a Glimt older than the two files, run after this one.
         state.files.extend(first.files);
         state.recent.extend(first.recent);
@@ -429,10 +574,9 @@ impl Files {
     fn misplaced(&self) -> bool {
         self.history.is_some()
             && read(&self.choices).is_some_and(|text| {
-                let choices = ["theme", "pages", "recent-list"];
                 text.lines()
                     .skip(1)
-                    .any(|l| !choices.contains(&l.split(' ').next().unwrap_or("")))
+                    .any(|l| !CHOICES.contains(&l.split(' ').next().unwrap_or("")))
             })
     }
 
@@ -507,16 +651,25 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
-fn writer(files: &Files, own: bool, states: &Receiver<State>) {
+fn writer(files: &Files, own: bool, mut before: Choices, states: &Receiver<State>) {
     while let Ok(mut state) = states.recv() {
         // Only the latest matters.
         while let Ok(newer) = states.try_recv() {
             state = newer;
         }
-        if let Err(e) = files.write(&state.merged(files.read(), own)) {
+        let choices = state.choices;
+        let merged = state.merged(files.read(), own, before);
+        before = choices;
+        if let Err(e) = files.write(&merged) {
             eprintln!("glimt: {e}");
         }
     }
+}
+
+/// Since 1970.
+fn seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |t| t.as_secs())
 }
 
 /// The state in use, written by a thread of its own when it changes.
@@ -526,6 +679,9 @@ pub struct Store {
     sent: Option<Instant>,
     /// `None` when nothing is to be written.
     writer: Option<(Sender<State>, Receiver<()>)>,
+    /// Files that were open when the history was cleared. They are noted
+    /// again once they have been opened again.
+    unnoted: HashSet<Fingerprint>,
 }
 
 impl Store {
@@ -536,13 +692,17 @@ impl Store {
             saved: State::default(),
             sent: None,
             writer: None,
+            unnoted: HashSet::new(),
         }
     }
 
     /// Reads the user's file.
     pub fn open() -> Self {
         match places() {
-            Some(files) => Self::open_files(files, crate::external::first_instance()),
+            Some(files) => {
+                let own = crate::external::first_instance();
+                Self::open_files(files, own, crate::policy::locks())
+            }
             None => {
                 eprintln!("glimt: no place for settings");
                 Self::off()
@@ -552,14 +712,24 @@ impl Store {
 
     #[cfg(test)]
     pub fn open_in(dir: &Path, own: bool) -> Self {
-        Self::open_files(Files::one(dir), own)
+        Self::open_files(Files::one(dir), own, Locks::default())
     }
 
     /// `own` is whether this is the only Glimt running, or else the first.
     /// Others do not take over its tabs.
-    fn open_files(files: Files, own: bool) -> Self {
+    fn open_files(files: Files, own: bool, locks: Locks) -> Self {
         let mut state = files.read();
-        let misplaced = files.misplaced();
+        let before = state.clone();
+        state.locks = locks;
+        state.tidy();
+        // Goes at once, not when something happens to change: documents in
+        // the wrong file, and what the organisation has turned off since.
+        let tidied = State {
+            locks: before.locks,
+            ..state.clone()
+        };
+        let rewrite = files.misplaced() || tidied != before;
+        let choices = state.choices;
         if !own {
             state.tabs.clear();
             state.restoring = false;
@@ -568,14 +738,13 @@ impl Store {
         let (finished, done) = channel::<()>();
         let thread = std::thread::Builder::new().name("glimt-state".into());
         let spawned = thread.spawn(move || {
-            writer(&files, own, &receive);
+            writer(&files, own, choices, &receive);
             drop(finished);
         });
         if let Err(e) = &spawned {
             eprintln!("glimt: settings will not be saved: {e}");
         }
-        if misplaced {
-            // Moved at once, not when something happens to change.
+        if rewrite {
             let _ = send.send(state.clone());
         }
         Self {
@@ -583,19 +752,27 @@ impl Store {
             state,
             sent: None,
             writer: spawned.is_ok().then_some((send, done)),
+            unnoted: HashSet::new(),
         }
     }
 
     /// Notes where the reader is in a file.
     pub fn remember(&mut self, path: &str, stamp: FileStamp, place: Place) {
+        let key = file_key(path);
+        if self.unnoted.contains(&key) {
+            return;
+        }
         let state = &mut self.state;
-        if state.show_recent && state.recent.first().is_none_or(|p| p != path) {
+        if state.keeps_recent() && state.recent.first().is_none_or(|p| p != path) {
             state.recent.retain(|p| p != path);
             state.recent.insert(0, path.to_owned());
             state.recent.truncate(MAX_RECENT);
         }
+        if !state.keeps_places() {
+            return;
+        }
+        let cleared = state.cleared;
         let files = &mut state.files;
-        let key = file_key(path);
         if let Some(first) = files.first() {
             if first.key == key && first.place == place {
                 return;
@@ -603,10 +780,10 @@ impl Store {
         }
         let version = file_version(path, stamp);
         files.retain(|f| f.key != key);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let used = now.map_or(0, |t| t.as_secs());
         // Stays first even if the clock was set back.
-        let used = used.max(files.first().map_or(0, |f| f.used));
+        let used = seconds()
+            .max(cleared + 1)
+            .max(files.first().map_or(0, |f| f.used));
         files.insert(
             0,
             Read {
@@ -627,10 +804,23 @@ impl Store {
 
     /// Stops keeping, or starts keeping, the list of recent files.
     pub fn show_recent(&mut self, show: bool) {
-        self.state.show_recent = show;
-        if !show {
-            self.state.recent.clear();
-        }
+        self.state.choices.show_recent = show;
+        self.state.tidy();
+    }
+
+    /// A file is being opened, and may be noted from now on.
+    pub fn opened(&mut self, path: &str) {
+        self.unnoted.remove(&file_key(path));
+    }
+
+    /// Forgets the recent files and where the reader was in every file. Those
+    /// that are open now are not noted until they are opened again.
+    pub fn clear_history<'a>(&mut self, open: impl Iterator<Item = &'a str>) {
+        self.unnoted.extend(open.map(file_key));
+        let latest = self.state.files.iter().map(|f| f.used).max();
+        self.state.cleared = seconds().max(latest.unwrap_or(0));
+        self.state.files.clear();
+        self.state.recent.clear();
     }
 
     /// Saves changes, though not too often. Returns when to call again.
@@ -718,8 +908,17 @@ mod tests {
 
     fn full() -> State {
         State {
-            theme: ThemePreference::Dark,
-            pages: Some(PageMode::Sepia),
+            choices: Choices {
+                theme: ThemePreference::Dark,
+                pages: Some(PageMode::Sepia),
+                share: true,
+                still: true,
+                zoom: StartZoom::Actual,
+                start_panel: Some(false),
+                ..Choices::default()
+            },
+            locks: Locks::default(),
+            cleared: 5,
             panel: Some(Panel::Outline),
             panel_width: Some(300.0),
             window: Some(Window {
@@ -732,7 +931,6 @@ mod tests {
             restoring: true,
             files: vec![entry("/odd %0A\n name.pdf", 20), entry("/b.pdf", 10)],
             recent: vec!["/odd %0A\n name.pdf".into(), "/b.pdf".into()],
-            show_recent: true,
         }
     }
 
@@ -756,7 +954,10 @@ mod tests {
              tab \ntab /ok.pdf\ntheme dark\nfuture thing\n",
         );
         let expected = State {
-            theme: ThemePreference::Dark,
+            choices: Choices {
+                theme: ThemePreference::Dark,
+                ..Choices::default()
+            },
             tabs: vec!["/ok.pdf".into()],
             ..State::default()
         };
@@ -811,10 +1012,10 @@ mod tests {
         std::fs::write(roaming.file(), full().format()).unwrap();
 
         // Moved by starting Glimt, though nothing is changed.
-        let mut store = Store::open_files(files.clone(), true);
+        let mut store = Store::open_files(files.clone(), true, Locks::default());
         assert_eq!(store.state, full());
         store.finish();
-        assert_eq!(choices(), "glimt 1\ntheme dark\npages sepia\n");
+        assert_eq!(choices(), "glimt 1\ntheme dark\npages sepia\nshare-copied on\nmotion less\nstart-zoom actual\nstart-panel closed\n");
         assert!(!files.misplaced());
         assert_eq!(files.read(), full());
 
@@ -823,7 +1024,7 @@ mod tests {
         older.recent.push("/older.pdf".into());
         older.files.push(entry("/older.pdf", 99));
         std::fs::write(roaming.file(), older.format()).unwrap();
-        let mut store = Store::open_files(files.clone(), true);
+        let mut store = Store::open_files(files.clone(), true, Locks::default());
         assert_eq!(store.state.tabs, full().tabs);
         assert_eq!(store.state.files.len(), 3);
         store.show_recent(false);
@@ -840,7 +1041,8 @@ mod tests {
         std::fs::create_dir_all(&roaming.0).unwrap();
         std::fs::write(roaming.file(), full().format()).unwrap();
         std::fs::write(&blocked.0, "a file, not a folder").unwrap();
-        let mut store = Store::open_files(Files::two(&roaming.0, &blocked.0), true);
+        let mut store =
+            Store::open_files(Files::two(&roaming.0, &blocked.0), true, Locks::default());
         store.finish();
         let _ = std::fs::remove_file(&blocked.0);
         assert_eq!(stored(&roaming), full());
@@ -853,13 +1055,13 @@ mod tests {
         std::fs::write(dir.file(), [0xFF, 0xFE, 0, 1, 2, b'\n', 0xC3]).unwrap();
         let mut store = Store::open_in(&dir.0, true);
         assert_eq!(store.state, State::default());
-        store.state.theme = ThemePreference::Light;
+        store.state.choices.theme = ThemePreference::Light;
         store.finish();
-        assert_eq!(stored(&dir).theme, ThemePreference::Light);
+        assert_eq!(stored(&dir).choices.theme, ThemePreference::Light);
 
         // A place that cannot be written to is no reason to stop.
         let mut store = Store::open_in(&dir.file().join("under-a-file"), true);
-        store.state.theme = ThemePreference::Dark;
+        store.state.choices.theme = ThemePreference::Dark;
         store.finish();
     }
 
@@ -873,11 +1075,17 @@ mod tests {
         let mut first = Store::open_in(&dir.0, true);
         let mut second = Store::open_in(&dir.0, false);
         assert!(second.state.tabs.is_empty(), "tabs belong to the first");
-        second.state.theme = ThemePreference::Light;
+        second.state.choices.theme = ThemePreference::Light;
         second.remember("/second.pdf", STAMP, place(3));
         second.finish();
         let disk = stored(&dir);
-        assert_eq!((disk.tabs, disk.theme), (full().tabs, full().theme));
+        assert_eq!(disk.tabs, full().tabs);
+        // What is chosen in any window is kept, and nothing else changes.
+        let expected = Choices {
+            theme: ThemePreference::Light,
+            ..full().choices
+        };
+        assert_eq!(disk.choices, expected);
 
         first.remember("/first.pdf", STAMP, place(4));
         first.finish();
@@ -885,6 +1093,78 @@ mod tests {
         for path in ["/first.pdf", "/second.pdf", "/b.pdf"] {
             assert!(paths.contains(&file_key(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn a_choice_in_one_window_is_not_undone_by_another() {
+        let dir = Dir::new("choices");
+        let mut first = Store::open_in(&dir.0, true);
+        first.state.choices.share = true;
+        first.finish();
+        let mut first = Store::open_in(&dir.0, true);
+        let mut second = Store::open_in(&dir.0, false);
+        second.state.choices.share = false;
+        second.finish();
+        // The first still has it on, but changes something else.
+        assert!(first.state.choices.share);
+        first.state.choices.still = true;
+        first.finish();
+        let choices = stored(&dir).choices;
+        assert!(!choices.share && choices.still);
+    }
+
+    #[test]
+    fn a_cleared_history_does_not_come_back() {
+        let dir = Dir::new("cleared");
+        let mut first = Store::open_in(&dir.0, true);
+        first.remember("/old.pdf", STAMP, place(1));
+        first.remember("/open.pdf", STAMP, place(1));
+        first.finish();
+        let mut first = Store::open_in(&dir.0, true);
+        let mut second = Store::open_in(&dir.0, false);
+        first.clear_history(["/open.pdf"].into_iter());
+        // Still open: noted only when it is opened again.
+        first.remember("/open.pdf", STAMP, place(2));
+        first.finish();
+        let disk = stored(&dir);
+        assert!(disk.files.is_empty() && disk.recent.is_empty(), "{disk:?}");
+        // The other window has it all in memory.
+        assert_eq!(second.state.files.len(), 2);
+        second.state.choices.still = true;
+        second.finish();
+        let disk = stored(&dir);
+        assert!(disk.files.is_empty() && disk.recent.is_empty(), "{disk:?}");
+
+        let mut third = Store::open_in(&dir.0, true);
+        third.opened("/open.pdf");
+        third.remember("/open.pdf", STAMP, place(3));
+        third.finish();
+        let disk = stored(&dir);
+        assert_eq!((disk.files.len(), disk.recent.len()), (1, 1));
+    }
+
+    #[test]
+    fn what_is_turned_off_is_not_kept() {
+        let dir = Dir::new("locked");
+        let mut store = Store::open_in(&dir.0, true);
+        store.state = full();
+        store.finish();
+        let locks = Locks {
+            share: true,
+            recent: true,
+            places: true,
+            reopen: true,
+        };
+        // An organisation turns it off: what there was goes at once.
+        let mut store = Store::open_files(Files::one(&dir.0), true, locks);
+        let state = &store.state;
+        assert!(!state.shares() && !state.keeps_recent());
+        store.remember("/new.pdf", STAMP, place(1));
+        store.finish();
+        let disk = stored(&dir);
+        assert!(disk.files.is_empty() && disk.recent.is_empty() && disk.tabs.is_empty());
+        // The reader's own choices are there if it is allowed again.
+        assert_eq!(disk.choices, full().choices);
     }
 
     #[test]
@@ -947,7 +1227,7 @@ mod tests {
         store.show_recent(false);
         store.remember("/new.pdf", STAMP, place(1));
         let state = State::parse(&store.state.format());
-        assert!(state.recent.is_empty() && !state.show_recent);
+        assert!(state.recent.is_empty() && !state.choices.show_recent);
         // The places are still known.
         assert!(store.find("/new.pdf").is_some() && store.find("/2.pdf").is_some());
     }

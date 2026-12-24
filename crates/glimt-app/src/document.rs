@@ -5,6 +5,7 @@ use crate::look::{self, Look, PageMode};
 use crate::panel::Outline;
 use crate::search::{Action, Search};
 use crate::selection::{Drag, Selection, Unit};
+use crate::state::StartZoom;
 use crate::state::{file_version, Fingerprint};
 use crate::strings;
 use crate::texts::Texts;
@@ -119,6 +120,8 @@ pub struct Document {
     /// Until the reader moves, since page sizes may still change.
     /// The place last time, and which version of the file it was in.
     pub resume: Option<(Fingerprint, Place)>,
+    /// The zoom if there is no such place.
+    pub start_zoom: StartZoom,
     pub view: Option<View>,
     pub password: Option<PasswordPrompt>,
     pub timing: OpenTiming,
@@ -210,6 +213,7 @@ impl Document {
             slot: None,
             stamp: None,
             resume: None,
+            start_zoom: StartZoom::Width,
             view: None,
             password: None,
             timing: OpenTiming::default(),
@@ -283,6 +287,12 @@ impl Document {
                     view.room = crate::view::ROOM;
                     if let Some((_, place)) = self.resume {
                         view.restore(place);
+                    } else {
+                        match self.start_zoom {
+                            StartZoom::Width => {}
+                            StartZoom::Page => view.set_fit(Fit::Page),
+                            StartZoom::Actual => view.zoom_to_start(),
+                        }
                     }
                 }
                 Event::Sizes { first, sizes } => {

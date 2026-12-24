@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// As in `packaging/macos/Info.plist`.
+const IDENTIFIER: &str = "io.github.johanbrunsten.glimt";
 static WAKE: OnceLock<eframe::egui::Context> = OnceLock::new();
 
 /// Hooks `application:openURLs:` into winit's application delegate.
@@ -79,10 +81,11 @@ pub fn set_repaint_context(ctx: eframe::egui::Context) {
     let _ = WAKE.set(ctx);
 }
 
-/// Puts text on the clipboard of this Mac only. Without the option, Universal
-/// Clipboard offers it to the user's other devices.
-pub fn copy_here(text: &str) -> Result<(), String> {
+/// Puts text on the clipboard, unless `share` of this Mac only: otherwise
+/// Universal Clipboard offers it to the user's other devices.
+pub fn copy(text: &str, share: bool) -> Result<(), String> {
     const CURRENT_HOST_ONLY: usize = 1;
+    let options = if share { 0 } else { CURRENT_HOST_ONLY };
     let (text, kind) = (
         NSString::from_str(text),
         NSString::from_str("public.utf8-plain-text"),
@@ -94,7 +97,7 @@ pub fn copy_here(text: &str) -> Result<(), String> {
         if board.is_null() {
             return Err("no pasteboard".into());
         }
-        let _: isize = msg_send![board, prepareForNewContentsWithOptions: CURRENT_HOST_ONLY];
+        let _: isize = msg_send![board, prepareForNewContentsWithOptions: options];
         msg_send![board, setString: &*text, forType: &*kind]
     };
     done.then_some(()).ok_or("the pasteboard refused".into())
@@ -155,6 +158,34 @@ pub fn open_url(address: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("no program for the address".into())
+    }
+}
+
+/// What the organisation has set for Glimt, if it has: managed preferences,
+/// which the user cannot change.
+pub fn managed(name: &str) -> Result<Option<bool>, String> {
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFPreferencesAppValueIsForced(key: *const NSString, program: *const NSString) -> u8;
+        fn CFPreferencesCopyAppValue(
+            key: *const NSString,
+            program: *const NSString,
+        ) -> *mut AnyObject;
+    }
+    let (key, program) = (NSString::from_str(name), NSString::from_str(IDENTIFIER));
+    // SAFETY: NSString is CFString under another name, and both live through
+    // the calls. What is copied is ours to release, which `Retained` does.
+    unsafe {
+        if CFPreferencesAppValueIsForced(&*key, &*program) == 0 {
+            return Ok(None);
+        }
+        let value = Retained::from_raw(CFPreferencesCopyAppValue(&*key, &*program));
+        let value = value.ok_or("it has no value")?;
+        let is_number: bool = msg_send![&*value, isKindOfClass: class!(NSNumber)];
+        if !is_number {
+            return Err("it is not true or false".into());
+        }
+        Ok(Some(msg_send![&*value, boolValue]))
     }
 }
 
@@ -236,6 +267,7 @@ fn key_equivalent(shortcut: &KeyboardShortcut) -> (String, usize) {
         Key::Tab => "\t".into(),
         Key::Plus => "+".into(),
         Key::Minus => "-".into(),
+        Key::Comma => ",".into(),
         // NSF1FunctionKey
         Key::F1 => "\u{F704}".into(),
         key => key.name().to_lowercase(),
@@ -336,6 +368,8 @@ pub fn install_menu() -> Result<(), String> {
         let system = |title, action, key| entry(title, Some(action), none, key);
         let about = sel!(orderFrontStandardAboutPanel:);
         add(&own, &system(mac::ABOUT, about, ("", 0)));
+        add_line(&own);
+        fill(&own, commands::PROGRAM, target);
         add_line(&own);
         let services = menu(mac::SERVICES);
         add_menu(&own, mac::SERVICES, &services);

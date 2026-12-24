@@ -36,36 +36,43 @@ pub fn allowed_width(width: f32, window: f32) -> f32 {
 
 /// Shows the choice of panel. Returns the new one.
 pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
+    const PANELS: [Panel; 3] = [Panel::Pages, Panel::Outline, Panel::Search];
+    let names = [
+        strings::PANEL_PAGES,
+        strings::PANEL_OUTLINE,
+        strings::SEARCH,
+    ];
+    let place = PANELS.iter().position(|p| *p == shown).unwrap_or(0);
+    segments(ui, &names, place).map(|n| PANELS[n])
+}
+
+/// A row of names, of which one is chosen. Returns the new one.
+pub fn segments(ui: &mut egui::Ui, names: &[&str], shown: usize) -> Option<usize> {
     let mut choice = None;
     let size = vec2(ui.available_width(), HEADER);
     let (row, _) = ui.allocate_exact_size(size, Sense::empty());
     let sunken = theme::sunken(ui.visuals());
     ui.painter().rect_filled(row, 9.0, sunken);
     let inner = row.shrink(3.0);
-    let width = inner.width() / 3.0;
-    let panels = [
-        (Panel::Pages, strings::PANEL_PAGES),
-        (Panel::Outline, strings::PANEL_OUTLINE),
-        (Panel::Search, strings::SEARCH),
-    ];
+    let width = inner.width() / names.len() as f32;
     // The mark slides to the one that is chosen.
-    let place = panels.iter().position(|(p, _)| *p == shown).unwrap_or(0) as f32;
     let time = ui.style().animation_time * 0.75;
     let id = ui.scope_id().with("chosen panel");
-    let place = ui.ctx().animate_value_with_time(id, place, time);
+    let place = ui.ctx().animate_value_with_time(id, shown as f32, time);
     let mark = Rect::from_min_size(
         inner.min + vec2(width * place, 0.0),
         vec2(width, inner.height()),
     );
     let raised = theme::raised_choice(ui.visuals());
     ui.painter().rect_filled(mark, 7.0, raised);
-    for (n, (panel, name)) in panels.into_iter().enumerate() {
+    for (n, name) in names.iter().enumerate() {
         let min = inner.min + vec2(width * n as f32, 0.0);
         let rect = Rect::from_min_size(min, vec2(width, inner.height()));
         let id = ui.scope_id().with(("panel", n));
         let response = ui.interact(rect, id, Sense::click());
-        let active = shown == panel;
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
+        let active = shown == n;
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, *name));
         let visuals = ui.visuals();
         let color = if active || response.hovered() {
             visuals.strong_text_color()
@@ -79,7 +86,7 @@ pub fn header(ui: &mut egui::Ui, shown: Panel) -> Option<Panel> {
         let font = FontId::new(13.0, egui::FontFamily::Name(crate::fonts::MEDIUM.into()));
         painter.text(rect.center(), Align2::CENTER_CENTER, name, font, color);
         if response.clicked() {
-            choice = Some(panel);
+            choice = Some(n);
         }
     }
     ui.add_space(8.0);

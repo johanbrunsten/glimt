@@ -521,3 +521,16 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Två filer på Windows:** val i `%APPDATA%`, allt om dokument i `%LOCALAPPDATA%` (`state::Files`). Historiken skrivs före valen, så att inget förloras om det första misslyckas. Flytten sker vid start, även om inget ändras. På macOS räcker en fil.
 - **Kraschrapporter på Windows:** ett eget filter avslutar processen före Windows Error Reporting. `abort` och skadad heap går förbi filtret; för dem gäller `WerSetFlags(NOHEAP)`, men stackminne kan finnas med. `WerAddExcludedApplication` hade stoppat alla, men skriver i registret, vilket Glimt inte gör. `SetErrorMode` valdes bort eftersom webbläsaren som startas skulle ärva den.
 - **Kontroll:** `scripts/check-no-network.sh` söker nätverksbibliotek och funktioner i programmet, frågar systemet om spärren och letar anslutningar under körning. `scripts/check-windows-privacy.sh` provar flytten och krascher (`GLIMT_SMOKE_CRASH`). Att text inte når en iPhone måste provas för hand.
+
+## D-034 Inställningsfönster och organisationens låsningar (2026-12-23)
+
+**Underlag:** användaren ville kunna klistra in på telefonen, men bara som ett eget val med en varning, och att en organisation ska kunna stänga av det.
+
+- **En dialog i fönstret**, som kortkommandona, och inget eget systemfönster: ett till wgpu-fönster kostar minne och ser olika ut på plattformarna. Varje val gäller direkt. Tema, sidfärg och senaste filer finns kvar i menyn.
+- **Delning av kopierad text är av från början.** Rutan blir ikryssad först när varningen har godkänts. Varningen beskriver systemets egen överföring, som Glimt varken styr eller ser.
+- **Låsningar läses en gång, vid start** (`policy.rs`): `HKLM\SOFTWARE\Policies\Glimt` och hanterade inställningar på macOS. De kan bara stänga av. Ett värde som inte kan läsas räknas som avstängt. `AllowCrossDeviceClipboard` = 0 i Windows stänger också av delningen. Användarens eget val ligger kvar i filen och gäller igen om låsningen tas bort.
+- **Val slås ihop ett och ett** när flera Glimt är igång (`Choices::merged`): det som ändrats i det här fönstret vinner, annars gäller filen. Tidigare sparades bara val från det första, och det kunde skriva över ett nyare val med ett äldre. Då hade delning som stängts av i ett fönster kunnat slås på igen av ett annat.
+- **Rensa historik** sparar tidpunkten (`cleared`), så att ett annat Glimt inte lägger tillbaka det gamla.
+- **Språkvalet** kommer med den engelska översättningen.
+
+**Kontroll:** `scripts/check-policy.sh` sätter riktiga låsningar i CI på båda plattformarna. `scripts/smoke-clipboard.sh` provar på Windows att märkningen försvinner när delning är på och är kvar när `AllowCrossDeviceClipboard` är 0. `GLIMT_SMOKE_PANEL=settings-privacy` visar fönstret, och `GLIMT_SMOKE_LOCK` lägger till låsningar i prov. Att text når en iPhone när delning är på måste provas för hand.

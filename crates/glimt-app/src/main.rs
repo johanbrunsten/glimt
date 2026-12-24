@@ -20,9 +20,11 @@ mod look;
 mod macos_open;
 mod measure;
 mod panel;
+mod policy;
 mod privacy;
 mod search;
 mod selection;
+mod settings;
 mod state;
 mod strings;
 mod tabs;
@@ -244,11 +246,15 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         || args.measure_scroll
         || args.measure_tabs
         || smoke_duration.is_some();
-    let store = if testing && std::env::var_os("GLIMT_CONFIG_DIR").is_none() {
+    let mut store = if testing && std::env::var_os("GLIMT_CONFIG_DIR").is_none() {
         state::Store::off()
     } else {
         state::Store::open()
     };
+    if smoke_duration.is_some() {
+        // Also where nothing is read or saved, so that it can be looked at.
+        store.state.locks = policy::locks();
+    }
     phase("settings_read");
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(strings::APP_NAME)

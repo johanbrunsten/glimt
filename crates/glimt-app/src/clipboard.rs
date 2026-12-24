@@ -14,7 +14,8 @@ const FILLED: &str = "x";
 /// The clipboard of the system.
 pub trait System {
     fn text(&mut self) -> Result<String, String>;
-    fn set_text(&mut self, text: String) -> Result<(), String>;
+    /// `share` lets the system pass it on to the user's other devices.
+    fn set_text(&mut self, text: String, share: bool) -> Result<(), String>;
 }
 
 impl System for arboard::Clipboard {
@@ -27,11 +28,13 @@ impl System for arboard::Clipboard {
         }
     }
 
-    /// Stays on this computer: the system does not pass it on to the user's
-    /// other devices (D-033).
+    /// Unless `share`, it stays on this computer (D-033).
     #[cfg(windows)]
-    fn set_text(&mut self, text: String) -> Result<(), String> {
+    fn set_text(&mut self, text: String, share: bool) -> Result<(), String> {
         use arboard::SetExtWindows;
+        if share {
+            return self.set().text(text).map_err(|e| e.to_string());
+        }
         self.set().exclude_from_cloud().text(text).map_err(|e| {
             // It may be there, but without the mark.
             let _ = self.clear();
@@ -40,12 +43,12 @@ impl System for arboard::Clipboard {
     }
 
     #[cfg(target_os = "macos")]
-    fn set_text(&mut self, text: String) -> Result<(), String> {
-        crate::macos_open::copy_here(&text)
+    fn set_text(&mut self, text: String, share: bool) -> Result<(), String> {
+        crate::macos_open::copy(&text, share)
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
-    fn set_text(&mut self, text: String) -> Result<(), String> {
+    fn set_text(&mut self, text: String, _: bool) -> Result<(), String> {
         arboard::Clipboard::set_text(self, text).map_err(|e| e.to_string())
     }
 }
@@ -96,14 +99,14 @@ impl Clipboard {
     }
 
     /// After egui has run: gives the system what was copied.
-    pub fn copy(&mut self, commands: &mut Vec<OutputCommand>) {
+    pub fn copy(&mut self, commands: &mut Vec<OutputCommand>, share: bool) {
         let Some(system) = &mut self.system else {
             return;
         };
         for command in commands.iter_mut() {
             if let OutputCommand::CopyText(text) = command {
                 let copied = std::mem::replace(text, FILLED.into());
-                if let Err(e) = system.set_text(copied) {
+                if let Err(e) = system.set_text(copied, share) {
                     eprintln!("glimt: could not copy: {e}");
                 }
             }
@@ -129,7 +132,7 @@ mod tests {
         fn text(&mut self) -> Result<String, String> {
             self.0.lock().unwrap().clone().ok_or("locked".into())
         }
-        fn set_text(&mut self, text: String) -> Result<(), String> {
+        fn set_text(&mut self, text: String, _: bool) -> Result<(), String> {
             *self.0.lock().unwrap() = Some(text);
             Ok(())
         }
@@ -148,12 +151,12 @@ mod tests {
 
         // The first frame makes pasting possible without touching the system.
         let mut commands = vec![];
-        clipboard.copy(&mut commands);
+        clipboard.copy(&mut commands, false);
         assert_eq!(commands, [OutputCommand::CopyText(FILLED.into())]);
         assert_eq!(*system.0.lock().unwrap(), None);
 
         let mut commands = vec![OutputCommand::CopyText("två\nrader".into())];
-        clipboard.copy(&mut commands);
+        clipboard.copy(&mut commands, false);
         assert_eq!(system.0.lock().unwrap().as_deref(), Some("två\nrader"));
         assert_eq!(commands, [OutputCommand::CopyText(FILLED.into())]);
 
@@ -178,7 +181,7 @@ mod tests {
     fn without_a_system_clipboard_copying_works_inside_glimt() {
         let mut clipboard = Clipboard::over(None);
         let mut commands = vec![OutputCommand::CopyText("text".into())];
-        clipboard.copy(&mut commands);
+        clipboard.copy(&mut commands, false);
         assert_eq!(commands, [OutputCommand::CopyText("text".into())]);
         assert_eq!(pasted(&mut clipboard).len(), 2);
     }

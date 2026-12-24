@@ -31,6 +31,7 @@ pub enum Command {
     GoToPage,
     NextTab,
     PreviousTab,
+    Settings,
     Help,
     /// One of the files last read.
     Recent(usize),
@@ -64,6 +65,10 @@ pub const LOOK: &[Item] = &[
     Do(C::ShowRecent),
 ];
 
+/// In the menu that macOS names after the program.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub const PROGRAM: &[Item] = &[Do(C::Settings)];
+
 /// Behind the button "…" on Windows: what has no button of its own, and what
 /// is looked for in a menu.
 pub const MORE: &[Item] = &[
@@ -86,6 +91,7 @@ pub const MORE: &[Item] = &[
         ],
     ),
     Line,
+    Do(C::Settings),
     Do(C::Help),
 ];
 
@@ -134,7 +140,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
 
 /// In the order their shortcuts are tried: those with Shift before the same
 /// without, which accept it too.
-pub const ALL: [Command; 25] = [
+pub const ALL: [Command; 26] = [
     C::PreviousTab,
     C::NextTab,
     C::CloseTab,
@@ -151,6 +157,7 @@ pub const ALL: [Command; 25] = [
     C::ActualSize,
     C::Open,
     C::Help,
+    C::Settings,
     C::Copy,
     C::PagesAuto,
     C::PagesNormal,
@@ -214,6 +221,7 @@ impl Command {
                 }
             }
             C::Help => const { &[keys(Modifiers::NONE, Key::F1)] },
+            C::Settings => const { &[keys(CMD, Key::Comma)] },
             _ => &[],
         }
     }
@@ -245,6 +253,7 @@ impl Command {
             C::NextTab => strings::NEXT_TAB,
             C::PreviousTab => strings::PREVIOUS_TAB,
             C::Help => strings::HELP,
+            C::Settings => strings::MENU_SETTINGS,
             C::Recent(_) => strings::OPEN_RECENT,
         }
     }
@@ -300,6 +309,7 @@ mod tests {
         let listed: Vec<_> = MENUS
             .iter()
             .flat_map(|(_, items)| commands(items))
+            .chain(commands(PROGRAM))
             .collect();
         for command in ALL {
             assert_eq!(listed.iter().filter(|c| **c == command).count(), 1);
