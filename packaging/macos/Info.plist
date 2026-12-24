@@ -2,8 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- What the system's own dialogs can be shown in. The texts of Glimt are
+	     in the program (language.rs). -->
 	<key>CFBundleDevelopmentRegion</key>
-	<string>sv</string>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>sv</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Glimt</string>
 	<key>CFBundleName</key>
@@ -36,7 +43,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>PDF-dokument</string>
+			<string>PDF document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<!-- Alternate: appears in "Öppna med" and can be made default by

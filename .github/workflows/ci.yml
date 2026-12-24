@@ -191,6 +191,13 @@ jobs:
             "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > menu.txt 2>&1 || { cat menu.txt; exit 1; }
           cat menu.txt
           test "$(grep -c '^menu=Panel' menu.txt)" = 1
+          # In the language of the system, which here is English, and with
+          # nothing that the system has added.
+          grep -q '^menu_bar=File: Open… | Open Recent |  | Close Tab$' menu.txt
+          grep -q '^menu_bar=Edit.*Previous Match$' menu.txt
+          GLIMT_SMOKE_LANGUAGE=sv GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_MENU=key:b perl -e 'alarm shift; exec @ARGV' 120 \
+            "${{ steps.bin.outputs.path }}" crates/glimt-core/tests/data/search.pdf > menu.txt 2>&1 || { cat menu.txt; exit 1; }
+          grep -q '^menu_bar=Arkiv: Öppna… | Öppna senaste |  | Stäng fliken$' menu.txt
 
       # The tabs are in the title bar, which must let clicks through.
       - name: Click in the title bar
@@ -255,6 +262,14 @@ jobs:
           picture look-light light look $D
           picture start light more
           GLIMT_SMOKE_PANEL=pages picture panel light more $D
+          # The settings in both languages, where the texts are longest.
+          for language in sv en; do
+            for part in general privacy; do
+              GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_LANGUAGE=$language \
+                GLIMT_SMOKE_PANEL=settings-$part GLIMT_SMOKE_SCREENSHOT=pictures/settings-$part-$language.bmp \
+                perl -e 'alarm shift; exec @ARGV' 120 "$B" $D > settings.txt 2>&1 || { cat settings.txt; exit 1; }
+            done
+          done
           # The screen, to see the title bar of the system as well.
           for look in light dark; do
             mkdir -p "conf-$look"

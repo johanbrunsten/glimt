@@ -23,7 +23,7 @@
 use crate::app::TopRow;
 use crate::commands::{self, Command, Item, Status};
 use crate::drops::Incoming;
-use crate::strings::{self, mac};
+use crate::strings::{self, mac, Text};
 use block2::{DynBlock, RcBlock};
 use eframe::egui::{Key, KeyboardShortcut};
 use objc2::encode::{Encode, Encoding};
@@ -189,6 +189,15 @@ pub fn managed(name: &str) -> Result<Option<bool>, String> {
     }
 }
 
+/// The languages the reader has chosen for the system, or for Glimt in the
+/// system settings, the most wanted first: "sv-SE".
+pub fn languages() -> Vec<String> {
+    // SAFETY: a standard Foundation selector with a correct signature.
+    let tags: Retained<NSArray<NSString>> =
+        unsafe { msg_send![class!(NSLocale), preferredLanguages] };
+    tags.iter().map(|tag| tag.to_string()).collect()
+}
+
 /// Whether "Reduce motion" is on in the system settings.
 pub fn reduced_motion() -> bool {
     // SAFETY: standard AppKit selectors with correct signatures.
@@ -309,21 +318,26 @@ unsafe fn add_menu(parent: &AnyObject, title: &str, child: &AnyObject) {
 unsafe fn fill(parent: &AnyObject, items: &[Item], target: *mut AnyObject) {
     for item in items {
         match item {
-            Item::Do(command) => add(parent, &command_entry(*command, command.text(), target)),
+            Item::Do(command) => {
+                let text = strings::in_menu_bar(command.text());
+                add(parent, &command_entry(*command, &text, target));
+            }
             Item::Line => add_line(parent),
             // Without an action AppKit shows it as text.
             Item::Title(text) => {
-                add(parent, &entry(text, None, std::ptr::null_mut(), ("", 0)));
+                let text = strings::in_menu_bar(text);
+                add(parent, &entry(&text, None, std::ptr::null_mut(), ("", 0)));
             }
             Item::Menu(name, items) => {
-                let child = menu(name);
+                let name = strings::in_menu_bar(name);
+                let child = menu(&name);
                 fill(&child, items, target);
-                add_menu(parent, name, &child);
+                add_menu(parent, &name, &child);
             }
-            // Filled by `update_menu`. Kept for the life of the program.
+            // Filled by `update_menu`. Kept until the next menu bar is made.
             Item::Recent => {
                 let kept = ffi::objc_retain((parent as *const AnyObject).cast_mut());
-                RECENT_MENU.store(kept, Ordering::Release);
+                ffi::objc_release(RECENT_MENU.swap(kept, Ordering::AcqRel));
             }
         }
     }
@@ -331,7 +345,6 @@ unsafe fn fill(parent: &AnyObject, items: &[Item], target: *mut AnyObject) {
 
 /// Makes the menu bar at the top of the screen. Call as [`install`].
 pub fn install_menu() -> Result<(), String> {
-    let none = std::ptr::null_mut();
     // SAFETY: on the main thread, as for `install`. Standard AppKit selectors
     // with correct signatures; the two methods added match their encodings,
     // "v@:@" (void; self, _cmd, sender) and "B@:@" (BOOL on arm64). The
@@ -362,17 +375,47 @@ pub fn install_menu() -> Result<(), String> {
                 return Err("the delegate already handles menus".into());
             }
         }
+        make_menu(app, target);
+    }
+    Ok(())
+}
 
+/// Makes the menu bar anew, in the language that is now shown. On the main
+/// thread. Does nothing where there is no menu bar, in tests.
+pub fn translate_menu() {
+    if RECENT_MENU.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    // SAFETY: the menu bar was made by `install_menu`, so the program and its
+    // delegate are there.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let target: *mut AnyObject = msg_send![app, delegate];
+        if let Some(app) = app.as_ref() {
+            make_menu(app, target);
+        }
+    }
+}
+
+/// # Safety
+/// On the main thread, after `install_menu` has given `target`, the delegate,
+/// its methods.
+unsafe fn make_menu(app: &AnyObject, target: *mut AnyObject) {
+    let none = std::ptr::null_mut();
+    // SAFETY: standard AppKit selectors with correct signatures.
+    unsafe {
         let bar = menu("");
         let own = menu(strings::APP_NAME);
-        let system = |title, action, key| entry(title, Some(action), none, key);
+        let system = |title: Text, action, key| {
+            entry(&strings::in_menu_bar(&title), Some(action), none, key)
+        };
         let about = sel!(orderFrontStandardAboutPanel:);
         add(&own, &system(mac::ABOUT, about, ("", 0)));
         add_line(&own);
         fill(&own, commands::PROGRAM, target);
         add_line(&own);
-        let services = menu(mac::SERVICES);
-        add_menu(&own, mac::SERVICES, &services);
+        let services = menu(&mac::SERVICES);
+        add_menu(&own, &mac::SERVICES, &services);
         add_line(&own);
         add(&own, &system(mac::HIDE, sel!(hide:), ("h", COMMAND)));
         let others = sel!(hideOtherApplications:);
@@ -391,16 +434,24 @@ pub fn install_menu() -> Result<(), String> {
         for (name, items) in commands::MENUS {
             let help = *name == strings::MENU_HELP;
             if help {
-                let window = menu(mac::WINDOW);
+                let window = menu(&mac::WINDOW);
                 let minimize = sel!(performMiniaturize:);
                 add(&window, &system(mac::MINIMIZE, minimize, ("m", COMMAND)));
                 add(&window, &system(mac::ZOOM, sel!(performZoom:), ("", 0)));
-                add_menu(&bar, mac::WINDOW, &window);
+                add_menu(&bar, &mac::WINDOW, &window);
                 let _: () = msg_send![app, setWindowsMenu: &*window];
             }
-            let child = menu(name);
+            // AppKit adds Writing Tools, AutoFill, dictation and emoji to a menu
+            // named exactly "Edit". There is nothing to write in here, and
+            // such tools may send text away, so the name ends with a
+            // character that does not show.
+            let mut name = name.to_string();
+            if name == "Edit" {
+                name.push('\u{200b}');
+            }
+            let child = menu(&name);
             fill(&child, items, target);
-            add_menu(&bar, name, &child);
+            add_menu(&bar, &name, &child);
             if help {
                 let _: () = msg_send![app, setHelpMenu: &*child];
             }
@@ -408,7 +459,31 @@ pub fn install_menu() -> Result<(), String> {
         let _: () = msg_send![app, setServicesMenu: &*services];
         let _: () = msg_send![app, setMainMenu: &*bar];
     }
-    Ok(())
+}
+
+/// The menus with what is in them, as the system has them (smoke tests).
+pub fn menu_titles() -> Vec<String> {
+    // SAFETY: on the main thread, standard selectors with correct signatures.
+    unsafe fn titles(menu: &AnyObject) -> Vec<(String, Option<Retained<AnyObject>>)> {
+        let items: Retained<NSArray<AnyObject>> = msg_send![menu, itemArray];
+        let title = |item: Retained<AnyObject>| {
+            let title: Retained<NSString> = msg_send![&*item, title];
+            (title.to_string(), msg_send![&*item, submenu])
+        };
+        items.iter().map(title).collect()
+    }
+    // SAFETY: as above.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let bar: Option<Retained<AnyObject>> = msg_send![app, mainMenu];
+        let menus = bar.map(|bar| titles(&bar)).unwrap_or_default();
+        let line = |(name, menu): (String, Option<Retained<AnyObject>>)| {
+            let inside = menu.map(|m| titles(&m)).unwrap_or_default();
+            let inside: Vec<String> = inside.into_iter().map(|(t, _)| t).collect();
+            format!("{name}: {}", inside.join(" | "))
+        };
+        menus.into_iter().map(line).collect()
+    }
 }
 
 /// Tells the menu bar what is possible, and which files were last read.
@@ -439,7 +514,15 @@ pub fn update_menu(status: Status, recent: &[String]) {
         }
         if recent.is_empty() {
             let none = std::ptr::null_mut();
-            add(menu, &entry(strings::NO_RECENT, None, none, ("", 0)));
+            add(
+                menu,
+                &entry(
+                    &strings::in_menu_bar(&strings::NO_RECENT),
+                    None,
+                    none,
+                    ("", 0),
+                ),
+            );
         }
     }
     *shown = recent.to_vec();

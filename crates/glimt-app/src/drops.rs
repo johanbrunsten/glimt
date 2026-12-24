@@ -113,6 +113,6 @@ mod tests {
         assert_eq!(shown_name("Årsrapport.pdf"), "Årsrapport.pdf");
         assert_eq!(shown_name("..\\..\\a/b\\c.pdf"), "c.pdf");
         assert_eq!(shown_name("a\n\u{0}.pdf "), "a.pdf");
-        assert_eq!(shown_name("mapp/"), crate::strings::ATTACHMENT);
+        assert_eq!(shown_name("mapp/"), crate::strings::ATTACHMENT.get());
     }
 }

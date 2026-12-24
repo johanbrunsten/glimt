@@ -534,3 +534,17 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Språkvalet** kommer med den engelska översättningen.
 
 **Kontroll:** `scripts/check-policy.sh` sätter riktiga låsningar i CI på båda plattformarna. `scripts/smoke-clipboard.sh` provar på Windows att märkningen försvinner när delning är på och är kvar när `AllowCrossDeviceClipboard` är 0. `GLIMT_SMOKE_PANEL=settings-privacy` visar fönstret, och `GLIMT_SMOKE_LOCK` lägger till låsningar i prov. Att text når en iPhone när delning är på måste provas för hand.
+
+## D-035 Svenska och engelska (2026-12-24)
+
+**Underlag:** språk ingår i 0.3 (`roadmap.md`), och nya funktioner ska få sina texter på båda språken från början.
+
+- **Texterna ligger som par i `strings.rs`** (`Text`), utan översättningsfiler eller nytt beroende. En text utan översättning går inte att kompilera, och språket kan bytas utan omstart.
+- **Första språket i systemets lista som Glimt har** gäller, annars engelska. Valet i inställningarna heter "Svenska" och "English" på båda språken, så att man hittar tillbaka. Det sparas bland valen, som inte säger något om dokument.
+- **Menyraden på macOS görs om vid byte** (`translate_menu`), med versaler enligt engelsk Mac-standard (`in_menu_bar`).
+- **Menyn "Edit" har ett osynligt tecken sist i namnet.** AppKit lägger annars till Writing Tools, AutoFill, diktering och emoji i en meny med exakt det namnet. Glimt har inget att skriva i, och sådana verktyg kan skicka text från datorn.
+- **Systemets egna dialoger** (öppna fil, "Om Glimt" på macOS) följer systemets språk, inte valet i Glimt. `CFBundleLocalizations` anger svenska och engelska.
+- **Hjälp och fel på kommandoraden är bara på engelska.** De används för mätning och test, och var tidigare blandade.
+- Integritetssidan finns på båda språken. README, ändringslogg och beslut är kvar på svenska.
+
+**Kontroll:** `GLIMT_SMOKE_LANGUAGE=sv|en` väljer språk i prov, och `GLIMT_SMOKE_MENU` skriver ut menyraden så som systemet har den. CI kontrollerar den på macOS och sparar bilder av inställningarna på båda språken från Windows.

@@ -16,7 +16,7 @@ use crate::settings::{Act, Settings};
 use crate::state::{Store, Window};
 use crate::tabs::{self, TabAction, Tabs};
 use crate::view::{Fit, ACTUAL_SIZE};
-use crate::{fonts, strings, theme};
+use crate::{fonts, language, strings, theme};
 use eframe::egui::{
     self, Align, FontFamily, FontId, Key, KeyboardShortcut, Layout, Modifiers, RichText, Sense,
     Stroke, StrokeKind, ThemePreference, ViewportCommand,
@@ -468,7 +468,7 @@ impl GlimtApp {
                 }
                 Err(e) => {
                     eprintln!("glimt: attachment not received: {e}");
-                    self.error = Some(OpenError::new(&name, strings::ATTACHMENT_FAILED));
+                    self.error = Some(OpenError::new(&name, &strings::ATTACHMENT_FAILED));
                     return;
                 }
             },
@@ -587,6 +587,10 @@ impl GlimtApp {
                     println!("menu_open={}", egui::Popup::is_any_open(ctx));
                     let size = ctx.content_rect().size();
                     println!("panel={:?} top={:?} size={size:?}", self.panel, self.top);
+                    #[cfg(target_os = "macos")]
+                    for menu in crate::macos_open::menu_titles() {
+                        println!("menu_bar={menu}");
+                    }
                 }
                 match self.opts.smoke_screenshot.take() {
                     Some(path) => measure::screenshot_and_close(ctx, path),
@@ -831,11 +835,11 @@ impl GlimtApp {
     /// The menus at the right end of the bar, from the right.
     fn corner(&self, ui: &mut egui::Ui, status: Status, chosen: &mut Option<Command>) {
         if self.fluent {
-            let more = icons::button(ui, Icon::More, strings::MORE, false, true);
+            let more = icons::button(ui, Icon::More, &strings::MORE, false, true);
             self.menu(&more, commands::MORE, status, chosen);
             more.on_hover_text(strings::MORE);
         }
-        let look = icons::button(ui, Icon::Look, strings::LOOK, false, true);
+        let look = icons::button(ui, Icon::Look, &strings::LOOK, false, true);
         self.menu(&look, commands::LOOK, status, chosen);
         look.on_hover_text(strings::LOOK);
     }
@@ -901,7 +905,7 @@ impl GlimtApp {
                 self.corner(ui, status, &mut chosen);
                 let searching = self.panel == Some(Panel::Search);
                 let hint = hint(ui, Command::Search);
-                let search = icons::button(ui, Icon::Search, strings::SEARCH, searching, true);
+                let search = icons::button(ui, Icon::Search, &strings::SEARCH, searching, true);
                 if search.on_hover_text(hint).clicked() {
                     if searching {
                         self.close_search();
@@ -916,7 +920,7 @@ impl GlimtApp {
 
     /// The button that lists all documents, when their tabs do not fit.
     fn tab_list(&mut self, ui: &mut egui::Ui) -> Option<TabAction> {
-        let button = icons::button(ui, Icon::Down, strings::ALL_TABS, false, true);
+        let button = icons::button(ui, Icon::Down, &strings::ALL_TABS, false, true);
         let mut popup = egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_END);
         if self.fluent {
             popup = popup.style(theme::flyout).gap(4.0);
@@ -1166,7 +1170,7 @@ impl GlimtApp {
         let left = egui::Rect::from_min_size(corner, egui::vec2(width, height));
         let mut go = None;
         float(ui, "page", left, |ui| {
-            if icons::button(ui, Icon::Left, strings::PREVIOUS_PAGE, false, page > 0)
+            if icons::button(ui, Icon::Left, &strings::PREVIOUS_PAGE, false, page > 0)
                 .on_hover_text(strings::PREVIOUS_PAGE)
                 .clicked()
             {
@@ -1177,7 +1181,7 @@ impl GlimtApp {
             ui.label(of);
             ui.add_space(8.0);
             let more = page + 1 < count;
-            if icons::button(ui, Icon::Right, strings::NEXT_PAGE, false, more)
+            if icons::button(ui, Icon::Right, &strings::NEXT_PAGE, false, more)
                 .on_hover_text(strings::NEXT_PAGE)
                 .clicked()
             {
@@ -1253,7 +1257,7 @@ impl GlimtApp {
                     .desired_width(width)
                     .align(egui::Align2::CENTER_CENTER),
             )
-            .on_hover_text(strings::with_shortcut(strings::PAGE_HINT, &shortcut));
+            .on_hover_text(strings::with_shortcut(&strings::PAGE_HINT, &shortcut));
 
         if std::mem::take(&mut self.focus_page_input) {
             field.request_focus();
@@ -1383,7 +1387,7 @@ impl GlimtApp {
                 .show(ui, |ui| {
                     ui.add_space((area.height() * 0.03).min(16.0));
                     if !self.held_back.is_empty() {
-                        ui.label(medium(strings::RESTORE_TITLE, 16.0));
+                        ui.label(medium(&strings::RESTORE_TITLE, 16.0));
                         ui.add_space(4.0);
                         ui.label(strings::RESTORE_TEXT);
                         ui.add_space(8.0);
@@ -1397,9 +1401,9 @@ impl GlimtApp {
                         strings::CONTINUE
                     };
                     ui.horizontal(|ui| {
-                        ui.label(medium(title, 28.0));
+                        ui.label(medium(&title, 28.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let text = medium(strings::OPEN_BUTTON, 14.0).color(theme::ON_PRIMARY);
+                            let text = medium(&strings::OPEN_BUTTON, 14.0).color(theme::ON_PRIMARY);
                             let button = egui::Button::new(text)
                                 .fill(theme::PRIMARY)
                                 .min_size(egui::vec2(96.0, 38.0));
@@ -1420,7 +1424,7 @@ impl GlimtApp {
                         }
                         if number == 0 && files.len() > 1 {
                             ui.add_space(22.0);
-                            ui.label(medium(strings::RECENT, 15.0));
+                            ui.label(medium(&strings::RECENT, 15.0));
                             ui.add_space(6.0);
                         }
                     }
@@ -1542,7 +1546,7 @@ impl GlimtApp {
         let (mut submit, mut cancel) = (false, false);
         modal(ctx, "password").show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.label(medium(strings::PASSWORD_TITLE, 16.0));
+            ui.label(medium(&strings::PASSWORD_TITLE, 16.0));
             ui.add(egui::Label::new(RichText::new(name).weak()).truncate());
             ui.add_space(10.0);
             let label = ui.label(strings::PASSWORD_LABEL);
@@ -1592,7 +1596,7 @@ impl GlimtApp {
         let (mut open, mut close) = (false, false);
         let modal = modal(ctx, "link").show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(medium(title, 16.0));
+            ui.label(medium(&title, 16.0));
             ui.add_space(6.0);
             ui.label(text);
             ui.add_space(6.0);
@@ -1635,7 +1639,7 @@ impl GlimtApp {
         let mut close = false;
         let modal = modal(ctx, "help").show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(medium(strings::HELP, 16.0));
+            ui.label(medium(&strings::HELP, 16.0));
             ui.add_space(6.0);
             let height = ctx.content_rect().height() - 140.0;
             egui::ScrollArea::vertical()
@@ -1676,7 +1680,7 @@ impl GlimtApp {
         let (mut close, mut act) = (false, None);
         let modal = modal(ctx, "settings").show(ctx, |ui| {
             ui.set_width(crate::settings::WIDTH);
-            ui.label(medium(strings::SETTINGS, 16.0));
+            ui.label(medium(&strings::SETTINGS, 16.0));
             ui.add_space(8.0);
             act = settings.show(ui, &mut state.choices, locks, still);
             ui.add_space(8.0);
@@ -1687,6 +1691,11 @@ impl GlimtApp {
         let choices = state.choices;
         if choices != before {
             state.tidy();
+            if choices.language != before.language {
+                language::choose(choices.language);
+                #[cfg(target_os = "macos")]
+                crate::macos_open::translate_menu();
+            }
             if choices.theme != before.theme {
                 ctx.set_theme(choices.theme);
             }
@@ -1701,7 +1710,7 @@ impl GlimtApp {
                 self.store.clear_history(open);
             }
             Some(Act::ReadAboutPrivacy) => {
-                self.leaving = external::Address::new(strings::PRIVACY_PAGE).map(Leaving::Ask);
+                self.leaving = external::Address::new(&strings::PRIVACY_PAGE).map(Leaving::Ask);
             }
             None => {}
         }
@@ -2221,9 +2230,9 @@ fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
     let one = |c: Command| nth(c, 0).unwrap_or_default();
     let two = |a: Command, b: Command| format!("{}   {}", one(a), one(b));
     let mut list = vec![
-        (strings::DIALOG_TITLE, one(Command::Open)),
+        (strings::DIALOG_TITLE.get(), one(Command::Open)),
         (
-            strings::SWITCH_TAB,
+            strings::SWITCH_TAB.get(),
             two(Command::NextTab, Command::PreviousTab),
         ),
     ];
@@ -2235,28 +2244,28 @@ fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
         list.push(("", format!("{next}   {previous}")));
     }
     list.extend([
-        (strings::CLOSE_TAB, one(Command::CloseTab)),
-        (strings::PANEL, one(Command::Panel)),
-        (strings::SEARCH_HINT, one(Command::Search)),
+        (strings::CLOSE_TAB.get(), one(Command::CloseTab)),
+        (strings::PANEL.get(), one(Command::Panel)),
+        (strings::SEARCH_HINT.get(), one(Command::Search)),
         (
-            strings::SWITCH_HIT,
+            strings::SWITCH_HIT.get(),
             two(Command::NextHit, Command::PreviousHit),
         ),
         (
-            strings::SWITCH_HIT_TYPING,
+            strings::SWITCH_HIT_TYPING.get(),
             format!("Enter   {}", strings::SHIFT_ENTER),
         ),
-        (strings::PAGE_HINT, one(Command::GoToPage)),
-        (strings::SCREENFUL, strings::SCREENFUL_KEYS.into()),
-        (strings::ENDS, strings::ENDS_KEYS.into()),
-        (strings::ZOOM, two(Command::ZoomIn, Command::ZoomOut)),
-        (strings::FIT_PAGE, one(Command::FitPage)),
-        (strings::ZOOM_ACTUAL, one(Command::ActualSize)),
-        (strings::FIT_WIDTH, one(Command::FitWidth)),
-        (strings::SELECT_ALL, one(Command::SelectAll)),
-        (strings::COPY, one(Command::Copy)),
-        (strings::SETTINGS, one(Command::Settings)),
-        (strings::HELP, one(Command::Help)),
+        (strings::PAGE_HINT.get(), one(Command::GoToPage)),
+        (strings::SCREENFUL.get(), strings::SCREENFUL_KEYS.into()),
+        (strings::ENDS.get(), strings::ENDS_KEYS.into()),
+        (strings::ZOOM.get(), two(Command::ZoomIn, Command::ZoomOut)),
+        (strings::FIT_PAGE.get(), one(Command::FitPage)),
+        (strings::ZOOM_ACTUAL.get(), one(Command::ActualSize)),
+        (strings::FIT_WIDTH.get(), one(Command::FitWidth)),
+        (strings::SELECT_ALL.get(), one(Command::SelectAll)),
+        (strings::COPY.get(), one(Command::Copy)),
+        (strings::SETTINGS.get(), one(Command::Settings)),
+        (strings::HELP.get(), one(Command::Help)),
     ]);
     list
 }
@@ -2287,6 +2296,7 @@ mod tests {
 
     use super::*;
     use crate::document::Quality;
+    use crate::language::Language;
     use crate::view::View;
     use std::path::Path;
     use std::sync::Arc;
@@ -3257,10 +3267,10 @@ mod tests {
         h.command(Command::ZoomIn);
         assert_eq!(h.view().zoom(), before);
 
-        h.click_text(strings::START_PANEL_CLOSED);
-        h.click_text(strings::FIT_PAGE);
-        h.click_text(strings::LOOK);
-        h.click_text(strings::THEME_DARK);
+        h.click_text(&strings::START_PANEL_CLOSED);
+        h.click_text(&strings::FIT_PAGE);
+        h.click_text(&strings::LOOK);
+        h.click_text(&strings::THEME_DARK);
         let choices = h.app.store.state.choices;
         assert_eq!(choices.start_panel, Some(false));
         assert_eq!(choices.zoom, crate::state::StartZoom::Page);
@@ -3268,9 +3278,9 @@ mod tests {
         let theme = h.ctx.options(|o| o.theme_preference);
         assert_eq!(theme, ThemePreference::Dark);
         if !h.app.system_still {
-            h.click_text(strings::STILL);
+            h.click_text(&strings::STILL);
             assert_eq!(h.ctx.global_style().animation_time, 0.0);
-            h.click_text(strings::STILL);
+            h.click_text(&strings::STILL);
             assert!(h.ctx.global_style().animation_time > 0.0);
         }
         h.key(Key::Escape);
@@ -3286,32 +3296,48 @@ mod tests {
     }
 
     #[test]
+    fn the_language_changes_at_once() {
+        let mut h = Harness::new(vec![plain()]);
+        h.until_sharp();
+        h.command(Command::Settings);
+        h.click_text("English");
+        h.step(|_| {});
+        assert!(h.text("Settings").is_some());
+        assert!(h.text("Inställningar").is_none());
+        assert_eq!(h.app.store.state.choices.language, Some(Language::English));
+        // Its own name is the same in both.
+        h.click_text("Svenska");
+        h.step(|_| {});
+        assert!(h.text("Inställningar").is_some());
+    }
+
+    #[test]
     fn sharing_needs_a_yes_to_the_warning() {
         let mut h = Harness::new(vec![plain()]);
         h.until_sharp();
         h.command(Command::Settings);
-        h.click_text(strings::SETTINGS_PRIVACY);
-        h.click_text(strings::SHARE);
+        h.click_text(&strings::SETTINGS_PRIVACY);
+        h.click_text(&strings::SHARE);
         assert!(!h.app.store.state.shares());
-        assert!(h.text(strings::SHARE_ANYWAY).is_some());
-        h.click_text(strings::CANCEL);
+        assert!(h.text(&strings::SHARE_ANYWAY).is_some());
+        h.click_text(&strings::CANCEL);
         assert!(!h.app.store.state.shares());
-        h.click_text(strings::SHARE);
-        h.click_text(strings::SHARE_ANYWAY);
+        h.click_text(&strings::SHARE);
+        h.click_text(&strings::SHARE_ANYWAY);
         assert!(h.app.store.state.shares());
         // Off again needs no question.
-        h.click_text(strings::SHARE);
+        h.click_text(&strings::SHARE);
         assert!(!h.app.store.state.shares());
-        assert!(h.text(strings::SHARE_ANYWAY).is_none());
+        assert!(h.text(&strings::SHARE_ANYWAY).is_none());
 
         // Not while the organisation says no, whatever was chosen.
         h.app.store.state.choices.share = true;
         h.app.store.state.locks.share = true;
         assert!(!h.app.store.state.shares());
-        h.click_text(strings::SHARE);
+        h.click_text(&strings::SHARE);
         assert!(!h.app.store.state.shares());
-        assert!(h.text(strings::LOCKED).is_some());
-        assert!(h.text(strings::SHARE_ANYWAY).is_none());
+        assert!(h.text(&strings::LOCKED).is_some());
+        assert!(h.text(&strings::SHARE_ANYWAY).is_none());
     }
 
     #[test]
@@ -3321,23 +3347,23 @@ mod tests {
         h.step(|_| {});
         assert_eq!(h.app.store.state.files.len(), 1);
         h.command(Command::Settings);
-        h.click_text(strings::SETTINGS_PRIVACY);
-        h.click_text(strings::CLEAR_HISTORY);
+        h.click_text(&strings::SETTINGS_PRIVACY);
+        h.click_text(&strings::CLEAR_HISTORY);
         h.step(|_| {});
         let state = &h.app.store.state;
         assert!(state.files.is_empty() && state.recent.is_empty());
-        assert!(h.text(strings::CLEARED).is_some());
+        assert!(h.text(&strings::CLEARED).is_some());
 
         // The page about privacy is a link like any other: asked about first.
-        h.click_text(strings::ABOUT_PRIVACY);
+        h.click_text(&strings::ABOUT_PRIVACY);
         assert!(matches!(h.app.leaving, Some(Leaving::Ask(_))));
         h.key(Key::Escape);
         assert!(h.app.leaving.is_none() && h.app.settings.is_some());
 
         // Turned off, the tabs are not saved either.
-        h.click_text(strings::SETTINGS_GENERAL);
+        h.click_text(&strings::SETTINGS_GENERAL);
         assert_eq!(h.app.store.state.tabs.len(), 1);
-        h.click_text(strings::REOPEN);
+        h.click_text(&strings::REOPEN);
         h.step(|_| {});
         assert!(h.app.store.state.tabs.is_empty());
     }
@@ -3517,7 +3543,7 @@ mod tests {
             for _ in 0..3 {
                 h.step(|_| {});
             }
-            assert_eq!(row(h, strings::MENU_COPY), None, "{path:?}: still open");
+            assert_eq!(row(h, &strings::MENU_COPY), None, "{path:?}: still open");
         };
 
         let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
@@ -3528,29 +3554,29 @@ mod tests {
         for _ in 0..3 {
             h.step(|_| {});
         }
-        let open = row(&h, strings::OPEN_BUTTON).unwrap();
+        let open = row(&h, &strings::OPEN_BUTTON).unwrap();
         assert!(more.x - open.x < 300.0, "{open:?}");
         h.key(Key::Escape);
         h.step(|_| {});
         let zoom = h.view().zoom();
-        choose(&mut h, more, &[strings::MENU_ZOOM, strings::ZOOM_IN]);
+        choose(&mut h, more, &[&strings::MENU_ZOOM, &strings::ZOOM_IN]);
         assert!(h.view().zoom() > zoom);
-        choose(&mut h, more, &[strings::MENU_ZOOM, strings::FIT_PAGE]);
+        choose(&mut h, more, &[&strings::MENU_ZOOM, &strings::FIT_PAGE]);
         assert_eq!(h.view().fit(), Fit::Page);
-        choose(&mut h, more, &[strings::SELECT_ALL]);
+        choose(&mut h, more, &[&strings::SELECT_ALL]);
         assert!(h.doc().selection.is_some());
-        choose(&mut h, look, &[strings::MODE_SEPIA]);
+        choose(&mut h, look, &[&strings::MODE_SEPIA]);
         assert!(h.app.status(false, false).is_checked(Command::PagesSepia));
-        choose(&mut h, more, &[strings::HELP]);
+        choose(&mut h, more, &[&strings::HELP]);
         assert!(h.app.help);
 
         // It is there without a document too, at the same place.
         let mut h = Harness::new(Vec::new());
         h.app.fluent = true;
         h.step(|_| {});
-        choose(&mut h, look, &[strings::THEME_DARK]);
+        choose(&mut h, look, &[&strings::THEME_DARK]);
         assert!(h.app.status(false, false).is_checked(Command::ThemeDark));
-        choose(&mut h, more, &[strings::HELP]);
+        choose(&mut h, more, &[&strings::HELP]);
         assert!(h.app.help);
     }
 
@@ -3680,7 +3706,7 @@ mod tests {
     #[test]
     fn attachments_that_cannot_be_opened_say_why() {
         for (contents, message) in [
-            (Err("gone".into()), strings::ATTACHMENT_FAILED),
+            (Err("gone".into()), strings::ATTACHMENT_FAILED.get()),
             (Ok(Vec::new()), strings::open_error(&EngineError::Empty)),
             (
                 Ok(b"GIF89a, not a document".to_vec()),
@@ -3854,7 +3880,7 @@ mod tests {
             let found = h.texts.iter().find(|(t, ..)| t == text);
             found.map(|(_, at, _)| *at).expect("text not shown")
         };
-        let search = place(&h, strings::SEARCH);
+        let search = place(&h, &strings::SEARCH);
         assert!(search.min.y > 52.0, "{search:?}");
         assert_eq!(h.app.tabs.place(0).min.x, edge + FLOAT);
         assert!(moves(&mut h, 150.0), "above the panel");

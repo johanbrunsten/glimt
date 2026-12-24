@@ -1,10 +1,12 @@
 //! The settings (D-034): what the reader chooses once. Each choice applies at
 //! once and is saved with the others (`state.rs`).
 
+use crate::language::Language;
 use crate::look::PageMode;
 use crate::policy::Locks;
 use crate::state::{Choices, StartZoom};
-use crate::{panel, strings, theme};
+use crate::strings::{self, Text};
+use crate::{panel, theme};
 use eframe::egui::{self, RichText, ThemePreference};
 
 pub const WIDTH: f32 = 470.0;
@@ -148,6 +150,13 @@ impl Settings {
 }
 
 fn general(ui: &mut egui::Ui, choices: &mut Choices, locks: Locks) {
+    let [swedish, english] = Language::ALL.map(|l| (Some(l), l.name()));
+    pick(
+        ui,
+        strings::LANGUAGE,
+        &mut choices.language,
+        &[(None, strings::THEME_SYSTEM.get()), swedish, english],
+    );
     check(
         ui,
         &mut choices.reopen,
@@ -215,7 +224,7 @@ fn look(ui: &mut egui::Ui, choices: &mut Choices, still: bool) {
 /// Where the text of a check box begins.
 const INDENT: f32 = 18.0;
 
-fn hint(ui: &mut egui::Ui, text: &str, indent: f32) {
+fn hint(ui: &mut egui::Ui, text: Text, indent: f32) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(indent);
@@ -225,7 +234,7 @@ fn hint(ui: &mut egui::Ui, text: &str, indent: f32) {
 }
 
 /// Returns whether it was pressed.
-fn tick(ui: &mut egui::Ui, enabled: bool, on: &mut bool, text: &str) -> bool {
+fn tick(ui: &mut egui::Ui, enabled: bool, on: &mut bool, text: Text) -> bool {
     let shown = ui.scope(|ui| {
         theme::outline_choices(ui);
         ui.add_enabled(enabled, egui::Checkbox::new(on, text))
@@ -235,7 +244,7 @@ fn tick(ui: &mut egui::Ui, enabled: bool, on: &mut bool, text: &str) -> bool {
 
 /// A choice with an explanation. Off, and says why, if the organisation has
 /// turned it off. Returns whether it was pressed.
-fn check(ui: &mut egui::Ui, on: &mut bool, text: &str, about: &str, locked: bool) -> bool {
+fn check(ui: &mut egui::Ui, on: &mut bool, text: Text, about: Text, locked: bool) -> bool {
     ui.add_space(6.0);
     let pressed = if locked {
         let mut off = false;
@@ -247,11 +256,11 @@ fn check(ui: &mut egui::Ui, on: &mut bool, text: &str, about: &str, locked: bool
     pressed
 }
 
-fn pick<T: Copy + PartialEq>(
+fn pick<T: Copy + PartialEq, N: Copy + Into<egui::WidgetText>>(
     ui: &mut egui::Ui,
-    title: &str,
+    title: Text,
     chosen: &mut T,
-    options: &[(T, &str)],
+    options: &[(T, N)],
 ) {
     ui.add_space(8.0);
     let font = egui::FontFamily::Name(crate::fonts::MEDIUM.into());
@@ -259,8 +268,8 @@ fn pick<T: Copy + PartialEq>(
     ui.horizontal_wrapped(|ui| {
         theme::outline_choices(ui);
         ui.spacing_mut().item_spacing.x = 16.0;
-        for (value, name) in options {
-            ui.radio_value(chosen, *value, *name);
+        for &(value, name) in options {
+            ui.radio_value(chosen, value, name);
         }
     });
 }
