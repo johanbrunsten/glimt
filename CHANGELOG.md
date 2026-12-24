@@ -5,6 +5,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Nytt
+- Sökningen visar även liknande träffar: ord i andra former ("ledningar" hittar "ledningen"), felstavade ord, ord utan prickar och ringar, och flera ord i valfri ordning nära varandra. De ligger i en egen grupp efter de exakta träffarna och har en tunn ram på sidan. "Hela ord" stänger av gissningarna.
 - Glimt finns på engelska. Språket följer systemet och går att byta i inställningarna. Är systemet inställt på ett annat språk än svenska eller engelska visas engelska.
 - Inställningsfönster: Cmd+, på macOS, Ctrl+, eller knappen "…" på Windows. Där väljer du återöppning av flikar, zoom i nya dokument, sidopanelen vid start, utseende, mindre rörelse och vad Glimt sparar.
 - Kopierad text kan delas mellan dina egna enheter med samma konto, om du slår på det. Det är avstängt från början, och en varning visas först.

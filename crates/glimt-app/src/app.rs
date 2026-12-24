@@ -3256,6 +3256,34 @@ mod tests {
         }
     }
 
+    /// Similar words are marked and can be stepped to, but only until whole
+    /// words are asked for.
+    #[test]
+    fn similar_words_are_found_and_marked() {
+        use crate::search::Mark;
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until_sharp();
+        h.command(Command::Search);
+        h.type_text("avloppsvattnet");
+        h.until("similar", |a| {
+            searched(a) && a.tabs.current().is_some_and(|d| !d.marks(0).is_empty())
+        });
+        let search = &h.doc().search;
+        assert_eq!((search.position().1, search.similar()), (0, 6));
+        let marks = h.doc().marks(0);
+        assert!(marks.iter().any(|(_, m)| *m == Mark::Chosen));
+        assert!(marks.iter().any(|(_, m)| *m == Mark::Similar));
+        assert!(h.text("Liknande (6)").is_some());
+        h.key(Key::Enter);
+        h.until("stepped", searched);
+        h.step(|_| {});
+        assert!(h.text("Inga exakta · liknande 2 av 6").is_some());
+        h.click_text(&strings::WHOLE_WORDS);
+        h.until("whole words", |a| {
+            searched(a) && a.tabs.current().is_some_and(|d| d.search.similar() == 0)
+        });
+    }
+
     #[test]
     fn settings_apply_at_once() {
         let mut h = Harness::new(vec![plain()]);

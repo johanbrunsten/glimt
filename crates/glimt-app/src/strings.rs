@@ -395,10 +395,15 @@ pub fn name_in_folder(name: &str, folder: &str) -> String {
 pub const SEARCH: Text = text("Sök", "Search");
 pub const SEARCH_HINT: Text = text("Sök i dokumentet", "Search the document");
 pub const WHOLE_WORDS: Text = text("Hela ord", "Whole words");
+pub const WHOLE_WORDS_HINT: Text = text(
+    "Bara hela ord, stavade som du skriver dem. Annars visas även liknande ord, efter de exakta träffarna.",
+    "Only whole words, spelt as you type them. Otherwise similar words are shown too, after the exact matches.",
+);
 pub const NEXT_HIT: Text = text("Nästa träff", "Next match");
 pub const PREVIOUS_HIT: Text = text("Föregående träff", "Previous match");
 pub const SHIFT_ENTER: Text = text("Skift+Enter", "Shift+Enter");
 pub const NO_HITS: Text = text("Inga träffar", "No matches");
+pub const NO_EXACT: Text = text("Inga exakta", "None exact");
 pub const NO_TEXT: Text = text(
     "Dokumentet har ingen text att söka i.",
     "The document has no text to search.",
@@ -406,6 +411,27 @@ pub const NO_TEXT: Text = text(
 
 pub fn page_number(page: usize) -> String {
     format!("{PAGE} {page}")
+}
+
+/// Above the matches that are not exact.
+pub fn similar_title(total: usize, capped: bool) -> String {
+    let total = thousands(total) + if capped { "+" } else { "" };
+    if english() {
+        format!("Similar ({total})")
+    } else {
+        format!("Liknande ({total})")
+    }
+}
+
+/// "liknande 2 av 5", or "5 liknande" when none is chosen.
+pub fn similar(chosen: Option<usize>, total: usize, capped: bool) -> String {
+    let total = thousands(total) + if capped { "+" } else { "" };
+    match (chosen, english()) {
+        (Some(n), true) => format!("similar {} of {total}", thousands(n)),
+        (Some(n), false) => format!("liknande {} av {total}", thousands(n)),
+        (None, true) => format!("{total} similar"),
+        (None, false) => format!("{total} liknande"),
+    }
 }
 
 /// "3 av 128", or "128 träffar" when none is chosen yet.
@@ -517,6 +543,8 @@ mod tests {
     fn counts() {
         assert_eq!(hits(Some(3), 128, false), "3 av 128");
         assert_eq!(hits(None, 1, false), "1 träff");
+        assert_eq!(similar(Some(2), 5, false), "liknande 2 av 5");
+        assert_eq!(similar(None, 10_000, true), "10\u{a0}000+ liknande");
         assert_eq!(hits(Some(1), 100_000, true), "1 av 100\u{a0}000+");
     }
 

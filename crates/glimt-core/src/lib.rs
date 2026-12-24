@@ -8,6 +8,7 @@ pub mod mupdf_engine;
 mod mupdf_raw;
 pub mod select;
 pub mod selftest;
+mod similar;
 pub mod worker;
 
 pub use cancel::CancelToken;
@@ -17,6 +18,7 @@ pub use engine::{
 };
 pub use index::{Hit, IndexedPage, Query};
 pub use mupdf_engine::{MuPdfDocument, MuPdfEngine, MuPdfPage};
+pub use similar::Similar;
 pub use worker::{
     finish_threads, DocumentWorker, Event, FileStamp, Input, PageHits, RenderJob, SearchProgress,
 };

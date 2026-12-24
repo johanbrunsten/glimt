@@ -59,6 +59,15 @@ Visas även i Glimt med **F1** eller **Hjälp → Kortkommandon**.
 - Radbrytningar och flera mellanslag räknas som ett mellanslag.
 - "Hela ord" utesluter träffar inne i längre ord.
 
+Från version 0.3 visas även **liknande träffar**, i en egen grupp efter de exakta:
+
+- Andra former: "ledningar" hittar "ledningen" och "avloppsledning".
+- Felskrivna ord: ett fel i ord med minst sex bokstäver, två i ord med minst tio. Första bokstaven måste stämma, eller ha bytt plats med den andra.
+- Utan prickar och ringar: "atgard" hittar "åtgärd". Gäller ord med minst fyra bokstäver.
+- Flera ord i valfri ordning, om de står inom ungefär trettio ord från varandra på samma sida.
+- Siffror måste alltid stämma: "2023" hittar inte "2024".
+- Med "Hela ord" måste orden stå precis som du skriver dem, men ordningen är fri.
+
 ## Utseende
 
 Under **Visa → Utseende**, eller med halvcirkeln uppe till höger, väljer du gränssnittets färger och hur sidorna visas:

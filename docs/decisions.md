@@ -548,3 +548,17 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - Integritetssidan finns på båda språken. README, ändringslogg och beslut är kvar på svenska.
 
 **Kontroll:** `GLIMT_SMOKE_LANGUAGE=sv|en` väljer språk i prov, och `GLIMT_SMOKE_MENU` skriver ut menyraden så som systemet har den. CI kontrollerar den på macOS och sparar bilder av inställningarna på båda språken från Windows.
+
+## D-036 Liknande träffar i sökningen (2026-12-24)
+
+**Underlag:** sökningen ska tåla stavfel, böjningar och flera ord i valfri ordning (`roadmap.md`), med vanliga regler i egen kod och utan AI.
+
+- **Exakta träffar är oförändrade** och kommer alltid först, i räknaren, i listan och med Enter. Liknande träffar är en egen grupp efter dem och har en ram på sidan i stället för en tydlig fyllning, så att skillnaden inte bara är en färgnyans. En liknande träff väljs av sig själv först när hela dokumentet är genomsökt utan exakt träff.
+- **Reglerna** (`similar.rs`) använder listor över ändelser på svenska och engelska, ingen ordlista. Ett ord är likt om det skiljer i ändelse, även sist i en sammansättning, i accenter eller i ett par bokstäver. Oregelbundna former ("gå" och "gick") hittas inte.
+- **Stavfel kräver sex bokstäver för ett fel och tio för två**, samt rätt första bokstav (eller de två första omkastade). Med ett fel redan i fem bokstäver gav "starta" även "svart" och "fönstret" även "först", i prov på projektets egna dokument.
+- **Siffror gissas aldrig.** Ett nästan rätt årtal eller en nästan rätt dimension är fel svar.
+- **Flera ord** ska stå inom trettio ord på samma sida. Står de på flera ställen nära varandra väljs det tätaste. Småord som "och" och "av" hoppas över om det finns andra ord.
+- **"Hela ord" stänger av gissningarna** men inte den fria ordningen. Ingen ny ruta behövdes.
+- **Tak:** 10 000 liknande träffar per sökning.
+
+**Mätt** (M1 Pro, release, text-1000, `--measure-search`, median av 20, med andra program igång): första träffen är i stort sett oförändrad, 3 ms. Sökning i hela filen tar 25–42 ms beroende på sökord, mot 3,8 ms för bara exakta träffar. Sökningen går i en egen tråd och visar träffar efter hand.
