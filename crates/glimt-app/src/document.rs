@@ -1163,7 +1163,11 @@ impl Document {
                 Mark::Chosen => (MATCH.gamma_multiply(0.4), Stroke::new(2.0, edge)),
                 Mark::Exact => (MATCH.gamma_multiply(0.3), Stroke::NONE),
                 // An outline, not only a weaker colour.
-                Mark::Similar => (MATCH.gamma_multiply(0.1), Stroke::new(1.0, edge)),
+                // Thinner on small pages, or it would stand out the most.
+                Mark::Similar => {
+                    let edge = Stroke::new(zoom.clamp(0.4, 1.0), edge.gamma_multiply(0.6));
+                    (MATCH.gamma_multiply(0.1), edge)
+                }
             };
             painter.add(Shape::convex_polygon(points, fill, stroke));
         }
