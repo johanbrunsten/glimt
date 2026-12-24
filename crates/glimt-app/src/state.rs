@@ -1327,6 +1327,7 @@ mod tests {
         store.state = full();
         store.finish();
         let locks = Locks {
+            print: false,
             share: true,
             recent: true,
             places: true,

@@ -9,6 +9,7 @@ use eframe::egui::{Key, KeyboardShortcut, Modifiers};
 pub enum Command {
     Open,
     CloseTab,
+    Print,
     Copy,
     SelectAll,
     Search,
@@ -76,6 +77,7 @@ pub const PROGRAM: &[Item] = &[Do(C::Settings)];
 pub const MORE: &[Item] = &[
     Do(C::Open),
     Item::Menu(strings::OPEN_RECENT, &[Item::Recent]),
+    Do(C::Print),
     Line,
     Do(C::Copy),
     Do(C::SelectAll),
@@ -118,6 +120,8 @@ pub const MENUS: &[(Text, &[Item])] = &[
             Item::Menu(strings::OPEN_RECENT, &[Item::Recent]),
             Line,
             Do(C::CloseTab),
+            Line,
+            Do(C::Print),
         ],
     ),
     (
@@ -160,10 +164,11 @@ pub const MENUS: &[(Text, &[Item])] = &[
 
 /// In the order their shortcuts are tried: those with Shift before the same
 /// without, which accept it too.
-pub const ALL: [Command; 27] = [
+pub const ALL: [Command; 28] = [
     C::PreviousTab,
     C::NextTab,
     C::CloseTab,
+    C::Print,
     C::Panel,
     C::Search,
     C::SelectAll,
@@ -204,6 +209,7 @@ impl Command {
         match self {
             C::Open => const { &[keys(CMD, Key::O)] },
             C::CloseTab => const { &[keys(CMD, Key::W)] },
+            C::Print => const { &[keys(CMD, Key::P)] },
             C::Copy => const { &[keys(CMD, Key::C)] },
             C::SelectAll => const { &[keys(CMD, Key::A)] },
             C::Search => const { &[keys(CMD, Key::F)] },
@@ -252,6 +258,7 @@ impl Command {
         let text = match self {
             C::Open => strings::OPEN_BUTTON,
             C::CloseTab => strings::CLOSE_TAB,
+            C::Print => strings::PRINT,
             C::Copy => strings::MENU_COPY,
             C::SelectAll => strings::SELECT_ALL,
             C::Search => strings::MENU_SEARCH,

@@ -24,6 +24,7 @@ mod macos_open;
 mod measure;
 mod panel;
 mod policy;
+mod print;
 mod privacy;
 mod search;
 mod search_all;
@@ -38,6 +39,8 @@ mod tiles;
 mod view;
 #[cfg(windows)]
 mod windows_drop;
+#[cfg(windows)]
+mod windows_print;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -87,6 +90,8 @@ menu bar (macOS), click:X,Y clicks in the window as it looks on Windows,
 mouse:X,Y clicks through AppKit (macOS), and fullscreen fills the screen.
 GLIMT_SMOKE_DROP=FILE drops the file on the window as a mail program does
 (macOS).
+GLIMT_SMOKE_PRINT=FILE prints to a PDF file, and GLIMT_SMOKE_PRINT=dialog opens
+the system's print dialog.
 GLIMT_CONFIG_DIR=FOLDER uses the settings in another folder.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -310,6 +315,7 @@ fn run_gui(started: Instant, args: Args) -> Result<(), Box<dyn std::error::Error
         smoke_panel: std::env::var("GLIMT_SMOKE_PANEL").ok(),
         smoke_menu: std::env::var("GLIMT_SMOKE_MENU").ok(),
         smoke_drop: std::env::var_os("GLIMT_SMOKE_DROP").map(PathBuf::from),
+        smoke_print: std::env::var_os("GLIMT_SMOKE_PRINT").map(PathBuf::from),
         smoke_look: std::env::var("GLIMT_SMOKE_LOOK").ok(),
         files: args.files,
     };

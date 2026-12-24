@@ -12,6 +12,7 @@ Only when you do one of these things yourself:
 
 - **Open a link.** Glimt first shows the whole address and then hands it to your browser or mail program.
 - **Copy text.** The text goes to the computer's clipboard, where other programs on the computer can read it. Glimt asks the system not to share it with your other devices, unless you have turned that on in the settings. The system then sends it: Universal Clipboard on macOS, Microsoft's cloud service on Windows. On Windows it can remain in the clipboard history (Win+V) on the computer, if you have turned that on.
+- **Print.** Glimt hands the pages to the system once you have chosen a printer and confirmed in the system's dialog. After that Glimt does not control what happens: a network printer gets the pages over the network, and the system, the printer or a print server may keep them for a while. The queues get the name "Document from Glimt", not the file name. If you choose in the dialog to save as PDF or to send the pages on, the system does that.
 
 A file in a folder that is synced, for example by OneDrive or iCloud, is synced by that program. Glimt cannot affect that.
 
@@ -30,13 +31,14 @@ Documents and their text are never saved. The following is saved in small text f
 - Recent files, reading places and reopening of tabs can each be turned off in the settings. What was saved is then removed.
 - **Clear history** in the settings removes recent files, reading places and all bookmarks. If there are any bookmarks, Glimt asks first. Documents that are open at the time are not noted until they are opened again, but the tabs are kept until you close them. The time of the clearing is saved, so that another open Glimt window does not write the old history back.
 - **Delete everything:** quit Glimt and delete the folder or folders.
+- macOS itself saves a few details about the system's dialogs, among them the last folder in the Open dialog, in `~/Library/Preferences/io.github.johanbrunsten.glimt.plist`.
 
 An attachment dragged from a mail program is read straight into memory on Windows. On macOS the mail program writes it to a private temporary folder, which Glimt deletes as soon as the file has been read.
 
 ## How it is secured
 
 - The program contains no code for networking. Every version is checked automatically, and stopped otherwise.
-- **macOS:** Glimt also asks the system to deny the program network access, the first thing it does when it starts. This cannot be undone while the program is running.
+- **macOS:** Glimt also asks the system to deny the program network access, the first thing it does when it starts. This cannot be undone while the program is running. There is one exception: the computer's own print service (`/private/var/run/cupsd`), which is only used when you print.
 - **Windows:** has no equivalent that a program can turn on by itself. If you want a block there too, add a firewall rule (see below).
 - **Crash reports on Windows:** Glimt ends itself in most crashes, so that no report is made. A few unusual kinds cannot be caught. For those Glimt asks Windows to leave out the part of memory where documents are, but small remnants may be included.
 - **Crash reports on macOS** describe where in the program the error occurred and normally do not contain the text of the document. They are sent to Apple only if you have chosen that in the system settings.
@@ -58,6 +60,7 @@ The value 0 (false) turns the feature off. The user sees in the settings that th
 | `ReadingPositions` | saved reading places |
 | `ReopenTabs` | saving tabs and opening them again |
 | `Bookmarks` | saving bookmarks (they work until the tab is closed) |
+| `Print` | printing (said when somebody tries to print) |
 
 **Windows:** DWORD values in `HKLM\SOFTWARE\Policies\Glimt`, for example:
 

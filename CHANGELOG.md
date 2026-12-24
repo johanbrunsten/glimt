@@ -5,6 +5,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 ## [Unreleased]
 
 ### Nytt
+- Utskrift: Cmd+P på macOS, Ctrl+P på Windows, menyerna eller högerklick på en sida. Systemets egen dialog öppnas, där du väljer skrivare, sidor och papper. Sidorna skrivs ut i sina egna färger även i mörkt läge, förminskas om de är för stora för papperet och vrids om de då får bättre plats.
 - Bokmärken: Cmd+D på macOS, Ctrl+D på Windows, eller högerklick på en sida. De visas i sidopanelen, där de kan få egna namn, och som ett märke på sidan och miniatyren. De sparas bara på datorn och ändrar aldrig PDF-filen.
 - Högerklick i dokumentet öppnar en meny (på macOS även Ctrl+klick). På markerad text går det att kopiera eller söka efter markeringen, på en länk att öppna den eller kopiera adressen, och på sidan att markera all text, anpassa bredd eller sida och gå till en sida.
 - Sökning i alla flikar: välj **Alla flikar** under sökfältet när flera dokument är öppna. Träffarna visas per dokument, och ett klick eller Enter byter till rätt flik och sida. Dokument utan text, till exempel skannade, räknas upp.
@@ -13,7 +14,7 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 - Inställningsfönster: Cmd+, på macOS, Ctrl+, eller knappen "…" på Windows. Där väljer du återöppning av flikar, zoom i nya dokument, sidopanelen vid start, utseende, mindre rörelse och vad Glimt sparar.
 - Kopierad text kan delas mellan dina egna enheter med samma konto, om du slår på det. Det är avstängt från början, och en varning visas först.
 - Knappen "Rensa historik" tar bort senaste filer, läsplatser och bokmärken. Finns det bokmärken frågar Glimt först.
-- Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser, sparade bokmärken och återöppning av flikar.
+- Organisationer kan stänga av delning av kopierad text, senaste filer, läsplatser, sparade bokmärken, återöppning av flikar och utskrift.
 
 ### Ändrat
 - Sidopanelens fyra vyer väljs med ikoner. Namnet visas när pekaren är över.
@@ -23,7 +24,8 @@ Formatet följer [Keep a Changelog](https://keepachangelog.com/sv/1.1.0/), versi
 
 ### Skydd för känsliga dokument
 - Kopierad text stannar på datorn som förval. Den delas inte längre med dina andra enheter genom Universellt urklipp eller Windows urklippssynk.
-- macOS: systemet nekar Glimt nätet så länge programmet är igång.
+- macOS: systemet nekar Glimt nätet så länge programmet är igång. Datorns egen utskriftstjänst är undantagen.
+- Skrivarköer och skrivarservrar får namnet "Dokument från Glimt", inte filnamnet.
 - Windows: öppna flikar, senaste filer och läspositioner ligger i en mapp som stannar på datorn, även på arbetsplatser där inställningar kopieras till en server. Det som redan finns flyttas vid första starten.
 - Windows: de flesta krascher ger ingen kraschrapport, och övriga görs utan den del av minnet där dokument ligger.
 - Ny sida: [vad Glimt sparar och hur det skyddas](docs/integritet.md).

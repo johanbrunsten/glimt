@@ -32,7 +32,11 @@ mod network {
 
     /// All but the network. The profiles Apple has names for ("no-network")
     /// end the process on macOS 27.
-    const PROFILE: &CStr = c"(version 1)(allow default)(deny network*)";
+    ///
+    /// The exception is the print service of this computer (D-040). It is a
+    /// file, not an address, and is only used once the reader prints.
+    const PROFILE: &CStr = c"(version 1)(allow default)(deny network*)\
+        (allow network-outbound (literal \"/private/var/run/cupsd\"))";
 
     // In libSystem. Not in Apple's headers, but what browsers use for this.
     extern "C" {

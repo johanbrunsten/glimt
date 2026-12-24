@@ -7,7 +7,7 @@
 set -euo pipefail
 B=$1
 work=$(mktemp -d)
-names="RecentFiles ReadingPositions ReopenTabs Bookmarks"
+names="RecentFiles ReadingPositions ReopenTabs Bookmarks Print"
 if [ "$(uname)" = Darwin ]; then
   id=io.github.johanbrunsten.glimt
   managed="/Library/Managed Preferences"
@@ -64,4 +64,10 @@ if grep -E '^(recent|read|tab|bookmark) ' "$work/glimt.conf"; then
   echo "::error::the policy was not followed"
   exit 1
 fi
+print() {
+  GLIMT_CONFIG_DIR=$dir GLIMT_SMOKE_SECONDS=5 GLIMT_SMOKE_PRINT="$dir/out.pdf" perl -e 'alarm shift; exec @ARGV' 120 \
+    "$B" "$(dirname "$0")/../crates/glimt-core/assets/selftest.pdf" > "$work/run.txt" 2>&1 || { cat "$work/run.txt"; exit 1; }
+}
+print
+if [ -e "$work/out.pdf" ]; then echo "::error::printed though the policy forbids it"; exit 1; fi
 echo "policy ok"

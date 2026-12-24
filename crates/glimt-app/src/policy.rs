@@ -13,6 +13,7 @@ pub struct Locks {
     pub places: bool,
     pub reopen: bool,
     pub bookmarks: bool,
+    pub print: bool,
 }
 
 const SHARE: &str = "ShareCopiedText";
@@ -20,6 +21,7 @@ const RECENT: &str = "RecentFiles";
 const PLACES: &str = "ReadingPositions";
 const REOPEN: &str = "ReopenTabs";
 const BOOKMARKS: &str = "Bookmarks";
+const PRINT: &str = "Print";
 
 pub fn locks() -> Locks {
     // Smoke tests can add locks, but nothing outside can remove one.
@@ -31,6 +33,7 @@ pub fn locks() -> Locks {
         places: locked(PLACES),
         reopen: locked(REOPEN),
         bookmarks: locked(BOOKMARKS),
+        print: locked(PRINT),
     }
 }
 

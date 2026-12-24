@@ -23,20 +23,21 @@ Snabb, stabil PDF-läsare i Rust för Windows 10/11 x64 och macOS 12+ arm64. Per
 - Storlek (D-025): beroenden byggs med `opt-level = "s"` utom undantagen i `Cargo.toml`. Slå inte på eframes `clipboard`; urklipp går via `clipboard.rs`. Typsnitten är delmängder (`scripts/subset-fonts.sh`).
 - Allt Objective-C ligger i `glimt-app/src/macos_open.rs`. Alla UI-texter ligger i `glimt-app/src/strings.rs`.
 - Bokmärken (D-039): `bookmarks.rs`. Ett per sida, med tidsstämpel, så att flera Glimt kan slås ihop utan förlust (`tidy`). `Document::marks` är bara det som visas; ändra alltid genom `GlimtApp::set_bookmark`.
+- Utskrift (D-040): `glimt-core/src/print.rs` ritar sidorna, `glimt-app/src/print.rs` är gemensam, dialogerna ligger i `macos_open.rs` och `windows_print.rs`. Dokumentet hålls öppet av `PagePrinter` även om fliken stängs. Filnamnet får aldrig nå skrivarkön. `scripts/check-print.sh` mäter var sidan hamnar på papperet.
 - Språk (D-035): varje text är ett par, `text("svenska", "engelska")`, och väljs när den visas. Spara aldrig en översatt text längre än en dialog. `docs/integritet.md` och `docs/privacy.md` ändras alltid tillsammans.
 
 ## Principer
 - Prestanda och stabilitet först. UI-tråden blockeras aldrig; tungt arbete körs i bakgrundstrådar.
 - Läs aldrig hela dokumentet i förväg. MuPDF:s filström är standard; memory-mapping bara om mätning motiverar det.
 - Inga `unwrap`/`expect` i filhanteringsvägen (clippy-varning, `-D warnings` i CI). Sidjobb körs i `catch_unwind`; `panic = "unwind"` i release.
-- Inga nätverksanrop, och inget får lämna datorn i bakgrunden (D-033, `docs/integritet.md`). `privacy::protect` körs först i `main`; `scripts/check-no-network.sh` stoppar nätverkskod. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
+- Inga nätverksanrop, och inget får lämna datorn i bakgrunden (D-033, `docs/integritet.md`). Enda undantaget i spärren på macOS är datorns utskriftstjänst (D-040, godkänt av användaren); utöka det aldrig utan att fråga. `privacy::protect` körs först i `main`; `scripts/check-no-network.sh` stoppar nätverkskod. PDF-JavaScript, launch actions och inbäddade filer körs aldrig.
 - Skriv inget till disk utom config-filen (`glimt-app/src/state.rs`, D-019), som på Windows är två: val i `%APPDATA%`, allt som nämner dokument i `%LOCALAPPDATA%` (D-033). eframes persistens är avstängd. Mät- och smoke-lägen rör aldrig användarens fil; använd `GLIMT_CONFIG_DIR` för att testa sparning.
 - Undantag (D-029, godkänt av användaren): på macOS skriver mejlprogrammet en släppt bilaga i en privat tillfällig mapp, som raderas så snart filen är läst. På Windows läses bilagor direkt till minnet.
 - Fråga innan ett beroende av betydelse läggs till (storlek, licens, byggkomplexitet). Kör `cargo deny check`.
 - Varje större val loggas i `docs/decisions.md`.
 
 ## Bygg inte (v1)
-Annotering, formulär, redigering, signering, utskrift, OCR, uppläsning, molnsynk, regex-sökning, uppslagsvy, egen titelrad på Windows, filassociation/registerändringar på Windows.
+Annotering, formulär, redigering, signering, OCR, uppläsning, molnsynk, regex-sökning, uppslagsvy, egen titelrad på Windows, filassociation/registerändringar på Windows.
 
 ## Kvalitetsgrindar (CI på PR:er, taggar och manuellt, D-016)
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo deny check`, release-bygge på båda plattformar, `glimt --selftest`, binärkontroller (statisk CRT/endast system-DLL:er på Windows, `minos 12.0` och endast systembibliotek på macOS), fönster-smoke-test, Apple Events-test (macOS). `scripts/bench.py` jämför med `bench/baseline/` och ger bara varningar; den körs vid taggar och med `gh workflow run CI --ref GREN -f bench=true`.

@@ -603,3 +603,21 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Panelens val visas med ikoner** på användarens begäran, eftersom fyra namn inte får plats. Namnen visas under pekaren och läses av skärmläsare.
 
 **Kontroll:** `GLIMT_SMOKE_PANEL=bookmarks` visar panelen med två bokmärken. `scripts/check-policy.sh` provar låsningen i CI.
+
+## D-040 Utskrift (2026-12-25)
+
+**Underlag:** `roadmap.md`. Förslaget och undantaget i nätskyddet är godkända av användaren. Utskrift var undantagen i v1; undantaget är borttaget ur `CLAUDE.md`.
+
+- **Systemets egen dialog, alltid.** Inget når en skrivare innan läsaren har bekräftat där. macOS: `NSPrintOperation` med en vy som aldrig syns. Windows: `PrintDlgEx` och GDI på en egen tråd. Inget nytt beroende, bara fler delar av `windows`-craten.
+- **Glimts egen motor ritar sidorna som bilder**, 600 punkter per tum i gråskala och 300 i färg, avpassat så att skrivarens punkter aldrig delas. Alternativet på macOS var att lämna PDF-filen till systemets PDF-motor. Det ger mindre utskriftsjobb, men då tolkar en andra motor okända filer, och resultatet kan skilja sig från skärmen. Text i en PDF som sparas från dialogen går därför inte att markera.
+- **Gråskala väljs per sida efter ett litet prov, men varje bit kontrolleras.** Finns det färg som provet missade skrivs biten i färg.
+- **Sidor förminskas men förstoras aldrig**, och de vrids om de då blir större. Sidorna får alltid dokumentets egna färger, oavsett läge på skärmen.
+- **Filnamnet lämnas inte ut.** Jobbet heter "Dokument från Glimt", eftersom köer och skrivarservrar visar och kan spara namnet.
+- **Undantag i nätskyddet på macOS (D-033):** bara `/private/var/run/cupsd`, som är en fil på datorn. Allt annat är fortfarande spärrat. Skrivare som macOS själv letar upp på nätet kan därför saknas i listan; de läggs till i Systeminställningar. `check-no-network.sh` kontrollerar undantaget och tre grannar.
+- **Dokumentet hålls öppet tills utskriften är klar**, även om fliken stängs. Stängs Glimt väntar fönstret och erbjuder att avbryta.
+- **En sida som inte går att rita** blir tom eller ofullständig, resten skrivs ut och läsaren får veta vilka det gäller.
+- **Organisationen kan stänga av utskrift** (`Print`).
+
+**Mätt** (M1 Pro, release, till PDF-fil, från programstart, en körning): 40 skannade sidor 7 s, 300 blandade sidor 28 s med högst 742 MB minne, 20 sidor mycket tung vektorgrafik 42 s.
+
+**Kontroll:** `scripts/check-print.sh` skriver ut till fil på båda systemen och kontrollerar färg, sidantal och att sidan ligger mitt på papperet. `GLIMT_SMOKE_PRINT=dialog` öppnar dialogen. En riktig skrivare måste provas för hand.
