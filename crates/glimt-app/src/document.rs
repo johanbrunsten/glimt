@@ -463,6 +463,8 @@ impl Document {
             Action::Previous => self.search.step(false),
             Action::Choose(number) => self.search.choose_clicked(number),
             Action::Close => self.search.close(&self.worker),
+            // For the app.
+            Action::Everywhere(_) => {}
         }
     }
 

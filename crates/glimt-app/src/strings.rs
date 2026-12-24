@@ -394,6 +394,33 @@ pub fn name_in_folder(name: &str, folder: &str) -> String {
 
 pub const SEARCH: Text = text("Sök", "Search");
 pub const SEARCH_HINT: Text = text("Sök i dokumentet", "Search the document");
+pub const SEARCH_HINT_ALL: Text = text("Sök i alla flikar", "Search all tabs");
+/// Where to search: in the document that is shown, or in all.
+pub const SCOPE_ONE: Text = text("Dokumentet", "This document");
+pub const SCOPE_ALL: Text = text("Alla flikar", "All tabs");
+pub const SHOW_FEWER: Text = text("Visa färre", "Show fewer");
+pub const NO_TEXT_ANYWHERE: Text = text(
+    "Inget av dokumenten har text att söka i.",
+    "None of the documents has text to search.",
+);
+
+pub fn show_all(count: usize) -> String {
+    if english() {
+        format!("Show all {}", thousands(count))
+    } else {
+        format!("Visa alla {}", thousands(count))
+    }
+}
+
+/// Documents in which nothing can be found.
+pub fn without_text(documents: usize) -> String {
+    match (documents, english()) {
+        (1, true) => "1 document has no text to search".into(),
+        (n, true) => format!("{n} documents have no text to search"),
+        (n, false) => format!("{n} dokument saknar text att söka i"),
+    }
+}
+
 pub const WHOLE_WORDS: Text = text("Hela ord", "Whole words");
 pub const WHOLE_WORDS_HINT: Text = text(
     "Bara hela ord, stavade som du skriver dem. Annars visas även liknande ord, efter de exakta träffarna.",

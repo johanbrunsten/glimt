@@ -68,6 +68,8 @@ Från version 0.3 visas även **liknande träffar**, i en egen grupp efter de ex
 - Siffror måste alltid stämma: "2023" hittar inte "2024".
 - Med "Hela ord" måste orden stå precis som du skriver dem, men ordningen är fri.
 
+Är flera dokument öppna finns valet **Alla flikar** under sökfältet, också det från version 0.3. Listan visar de tre första träffarna i varje dokument och en rad som visar alla. Enter går igenom de exakta träffarna i alla flikar först, och sedan de liknande. Bara öppna dokument genomsöks, och inget sparas.
+
 ## Utseende
 
 Under **Visa → Utseende**, eller med halvcirkeln uppe till höger, väljer du gränssnittets färger och hur sidorna visas:
