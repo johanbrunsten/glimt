@@ -12,6 +12,7 @@ Bara när du själv gör något av detta:
 
 - **Öppnar en länk.** Glimt visar hela adressen först och lämnar den sedan till din webbläsare eller ditt mejlprogram.
 - **Kopierar text.** Texten hamnar i datorns urklipp, där andra program på datorn kan läsa den. Glimt ber systemet att inte dela den med dina andra enheter, om du inte har slagit på det i inställningarna. Då skickar systemet den: Universellt urklipp på macOS, Microsofts molntjänst på Windows. På Windows kan den finnas kvar i urklippshistoriken (Win+V) på datorn, om du har slagit på den.
+- **Skriver ut.** Glimt lämnar sidorna till systemet när du har valt skrivare och bekräftat i systemets dialog. Därefter styr Glimt inte vad som händer: en nätverksskrivare får sidorna över nätet, och systemet, skrivaren eller en skrivarserver kan spara dem en tid. Köerna får namnet "Dokument från Glimt", inte filnamnet. Väljer du i dialogen att spara som PDF eller skicka vidare gör systemet det.
 
 En fil som ligger i en mapp som synkas, till exempel OneDrive eller iCloud, synkas av det programmet. Det kan Glimt inte påverka.
 
@@ -30,13 +31,14 @@ Dokument och deras text sparas aldrig. Det här sparas i små textfiler som går
 - Senaste filer, läspositioner och återöppning av flikar stängs av var för sig i inställningarna. Det som fanns sparat tas då bort.
 - **Rensa historik** i inställningarna tar bort senaste filer, läspositioner och alla bokmärken. Finns det bokmärken frågar Glimt först. Dokument som är öppna då noteras först när de öppnas igen, men flikarna sparas tills du stänger dem. Tidpunkten för rensningen sparas, så att ett annat öppet Glimt-fönster inte skriver tillbaka det gamla.
 - **Radera allt:** avsluta Glimt och ta bort mappen eller mapparna.
+- macOS sparar själv några uppgifter om systemets dialoger, bland annat den senaste mappen i dialogen Öppna, i `~/Library/Preferences/io.github.johanbrunsten.glimt.plist`.
 
 En bilaga som dras från ett mejlprogram läses direkt till minnet på Windows. På macOS skriver mejlprogrammet den i en privat, tillfällig mapp, som Glimt raderar så snart filen är läst.
 
 ## Hur det säkras
 
 - Programmet innehåller ingen kod för nätverk. Varje version kontrolleras automatiskt och stoppas annars.
-- **macOS:** Glimt ber dessutom systemet att neka programmet nätet, det första som händer vid start. Det går inte att ångra så länge programmet är igång.
+- **macOS:** Glimt ber dessutom systemet att neka programmet nätet, det första som händer vid start. Det går inte att ångra så länge programmet är igång. Ett undantag finns: datorns egen utskriftstjänst (`/private/var/run/cupsd`), som bara används när du skriver ut.
 - **Windows:** har ingen motsvarighet som ett program kan slå på själv. Vill du ha en spärr även där, lägg till en regel i brandväggen (se nedan).
 - **Kraschrapporter på Windows:** Glimt avslutar sig självt vid de flesta krascher, så att ingen rapport görs. Några ovanliga slag går inte att fånga. För dem ber Glimt Windows att utelämna den del av minnet där dokument ligger, men mindre rester kan finnas med.
 - **Kraschrapporter på macOS** beskriver var i programmet felet uppstod och innehåller normalt inte dokumentets text. De skickas till Apple bara om du har valt det i systemets inställningar.
@@ -58,6 +60,7 @@ Värdet 0 (falskt) stänger av funktionen. Användaren ser i inställningarna at
 | `ReadingPositions` | sparade läspositioner |
 | `ReopenTabs` | att flikar sparas och öppnas igen |
 | `Bookmarks` | att bokmärken sparas (de fungerar tills fliken stängs) |
+| `Print` | utskrift (sägs när någon försöker skriva ut) |
 
 **Windows:** DWORD-värden i `HKLM\SOFTWARE\Policies\Glimt`, till exempel:
 

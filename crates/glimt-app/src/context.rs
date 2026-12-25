@@ -106,6 +106,11 @@ impl Context {
             if row(ui, &name, true) {
                 *choice = Some(Choice::Bookmark(self.spot.page));
             }
+            commands(
+                ui,
+                &[Item::Line, Item::Do(commands::Command::Print)],
+                choice,
+            );
         }
     }
 }

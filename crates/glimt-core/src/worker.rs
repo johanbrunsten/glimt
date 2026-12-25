@@ -25,6 +25,7 @@ use crate::engine::{
     PreparedPage, RgbaImage, Source,
 };
 use crate::index::{Hit, IndexedPage, Query};
+use crate::print::{print_thread, PagePrinter};
 use crate::similar::Similar;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -215,6 +216,9 @@ struct Search {
     from: usize,
 }
 
+/// A page to be printed, or why it cannot be.
+type ToPrint = Result<Arc<dyn PreparedPage>, EngineError>;
+
 enum Prepared {
     Ready(Arc<dyn PreparedPage>),
     Failed,
@@ -231,6 +235,12 @@ struct Running {
 #[derive(Default)]
 struct State {
     closed: bool,
+    /// Printers that still need the document.
+    printers: usize,
+    /// The worker is gone; close when the last printer is.
+    abandoned: bool,
+    /// Pages that printers wait for.
+    wanted_print: VecDeque<(usize, Sender<ToPrint>)>,
     /// Not on screen.
     background: bool,
     /// The reader has seen something sharp.
@@ -325,6 +335,7 @@ impl State {
         self.wanted.clear();
         self.wanted_text.clear();
         self.wanted_links.clear();
+        self.wanted_print.clear();
         self.index_queue.clear();
         self.search = None;
         self.count();
@@ -359,7 +370,9 @@ impl State {
             let keep = match purpose {
                 Purpose::Show => self.is_wanted(*page),
                 Purpose::Index => {
-                    self.unprepared().is_none_or(|p| p == *page) && self.wanted_links.is_empty()
+                    self.unprepared().is_none_or(|p| p == *page)
+                        && self.wanted_links.is_empty()
+                        && self.wanted_print.is_empty()
                 }
             };
             if !keep {
@@ -371,7 +384,8 @@ impl State {
     /// Takes the next page to index, if this is the time for it.
     fn next_to_index(&mut self) -> Option<usize> {
         let idle = self.wanted.is_empty() && self.running.is_empty();
-        if self.unindexed == 0
+        if self.abandoned
+            || self.unindexed == 0
             || self.index_queue.len() >= TEXT_QUEUE
             || !(idle || self.search.is_some())
         {
@@ -417,7 +431,7 @@ impl State {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     state: Mutex<State>,
     document_work: Condvar,
     render_work: Condvar,
@@ -430,6 +444,53 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn close(&self) {
+        self.lock().close();
+        self.document_work.notify_all();
+        self.render_work.notify_all();
+        self.text_work.notify_all();
+        self.search_work.notify_all();
+        self.latest_search.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Waits for a page to be interpreted.
+    pub(crate) fn page_to_print(&self, page: usize) -> ToPrint {
+        let (sender, receiver) = channel();
+        let mut state = self.lock();
+        if let Some(Prepared::Ready(ready)) = state.pages.get(&page) {
+            return Ok(ready.clone());
+        }
+        if !state.closed {
+            state.wanted_print.push_back((page, sender));
+            state.cancel_preparing();
+        }
+        drop(state);
+        self.document_work.notify_all();
+        receiver.recv().unwrap_or(Err(EngineError::Cancelled))
+    }
+}
+
+/// Keeps the document open for a printer.
+struct Hold(Arc<Shared>);
+
+impl Hold {
+    fn new(shared: &Arc<Shared>) -> Self {
+        shared.lock().printers += 1;
+        Self(shared.clone())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.printers -= 1;
+        let last = state.abandoned && state.printers == 0;
+        drop(state);
+        if last {
+            self.0.close();
+        }
     }
 }
 
@@ -508,12 +569,17 @@ pub struct DocumentWorker {
 
 impl Drop for DocumentWorker {
     fn drop(&mut self) {
-        self.shared.lock().close();
-        self.shared.document_work.notify_all();
-        self.shared.render_work.notify_all();
-        self.shared.text_work.notify_all();
-        self.shared.search_work.notify_all();
-        self.shared.latest_search.fetch_add(1, Ordering::Relaxed);
+        self.want(Vec::new());
+        self.want_text(Vec::new());
+        self.want_links(Vec::new());
+        self.search(None, 0);
+        let mut state = self.shared.lock();
+        state.abandoned = true;
+        let printing = state.printers > 0;
+        drop(state);
+        if !printing {
+            self.shared.close();
+        }
         let mut closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
         join_finished(&mut closing);
         closing.extend(self.thread.take());
@@ -642,6 +708,17 @@ impl DocumentWorker {
         state.cancel_preparing();
         drop(state);
         self.shared.document_work.notify_all();
+    }
+
+    /// Something that draws the pages for a printer. The document stays open
+    /// until it is dropped, and so do its threads.
+    pub fn printer(&self) -> std::io::Result<PagePrinter> {
+        let (requests, receiver) = channel();
+        let hold = Hold::new(&self.shared);
+        let thread = thread("glimt-print", move || print_thread(&hold.0, &receiver))?;
+        let mut closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
+        closing.push(thread);
+        Ok(PagePrinter::new(requests))
     }
 
     /// The text of a page, if it has been indexed yet.
@@ -834,6 +911,7 @@ impl FileStamp {
 enum Task {
     Prepare(usize, Purpose),
     Links(usize),
+    Print(usize, Sender<ToPrint>),
     Sizes,
     Outline,
 }
@@ -860,6 +938,9 @@ fn serve(
             }
             if let Some(page) = state.wanted_links.pop_front() {
                 break Task::Links(page);
+            }
+            if let Some((page, printer)) = state.wanted_print.pop_front() {
+                break Task::Print(page, printer);
             }
             if sized < page_count {
                 break Task::Sizes;
@@ -898,6 +979,12 @@ fn serve(
                 // A page whose links cannot be read has none.
                 let links = guarded(|| doc.links(page)).unwrap_or_default();
                 out.emit(Event::Links { page, links });
+                continue;
+            }
+            Task::Print(page, printer) => {
+                drop(state);
+                let prepared = guarded(|| doc.prepare_page(page, &CancelToken::default()));
+                let _ = printer.send(prepared.map(|p| Arc::new(p) as Arc<dyn PreparedPage>));
                 continue;
             }
             Task::Outline => {
@@ -1286,7 +1373,7 @@ fn search_pages(
 }
 
 /// Runs an engine call, turning a panic into an error.
-fn guarded<T>(f: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
         let message = payload
             .downcast_ref::<&str>()

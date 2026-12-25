@@ -9,7 +9,7 @@ use crate::strings::{self, Text};
 use crate::{search, theme};
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Key, Painter, Pos2, Rect, RichText,
-    Sense, Shape, Stroke, TextFormat, Vec2,
+    Sense, Shape, TextFormat, Vec2,
 };
 use std::cmp::Reverse;
 
@@ -316,16 +316,23 @@ pub fn ribbon(painter: &Painter, corner: Pos2, size: Vec2, dark_paper: bool) {
     let middle = corner.x - size.x / 2.0;
     let notch = corner.y + size.y * 0.75;
     let end = corner.y + size.y;
-    // In two halves, since only convex shapes can be filled.
-    for x in [corner.x - size.x, corner.x] {
-        let points = vec![
-            pos2(x, corner.y),
-            pos2(middle, corner.y),
-            pos2(middle, notch),
-            pos2(x, end),
-        ];
-        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    // Triangles, since only convex shapes can be filled as one. Without the
+    // soft edges of those, there is no seam in the middle.
+    let left = corner.x - size.x;
+    let mut mesh = egui::Mesh::default();
+    for (x, y) in [
+        (left, corner.y),
+        (corner.x, corner.y),
+        (corner.x, end),
+        (middle, notch),
+        (left, end),
+    ] {
+        mesh.colored_vertex(pos2(x, y), color);
     }
+    for [a, b, c] in [[0, 1, 3], [1, 2, 3], [0, 3, 4]] {
+        mesh.add_triangle(a, b, c);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 #[cfg(test)]

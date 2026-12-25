@@ -13,6 +13,7 @@ use crate::icons::{self, Icon};
 use crate::look::{Look, PageMode};
 use crate::measure::{self, OpenSeries, ScrollTest, TabTest};
 use crate::panel::{self, Panel};
+use crate::print::{self, Job, Phase};
 use crate::search::{Action, Pick, Scope};
 use crate::search_all::{self, Place, SearchAll};
 use crate::settings::{Act, Settings};
@@ -27,6 +28,7 @@ use eframe::egui::{
 use glimt_core::EngineError;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
@@ -74,6 +76,9 @@ pub struct LaunchOptions {
     /// Drop this file as a mail program would (smoke tests, macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub smoke_drop: Option<PathBuf>,
+    /// Print to this PDF file, or open the dialog if it is "dialog" (smoke
+    /// tests).
+    pub smoke_print: Option<PathBuf>,
     /// Use this theme or page mode (smoke tests).
     pub smoke_look: Option<String>,
     pub files: Vec<PathBuf>,
@@ -168,6 +173,9 @@ pub struct GlimtApp {
     /// The list of shortcuts is shown.
     help: bool,
     settings: Option<Settings>,
+    printing: Option<Arc<Job>>,
+    /// The window is to close when that is done.
+    closing: bool,
     /// The system asks for less motion.
     system_still: bool,
     error: Option<OpenError>,
@@ -263,6 +271,8 @@ impl GlimtApp {
                 .as_deref()
                 .and_then(|p| p.strip_prefix("settings-"))
                 .map(Settings::at),
+            printing: None,
+            closing: false,
             system_still,
             error: None,
             painted_in_frame: None,
@@ -703,8 +713,6 @@ impl GlimtApp {
             }
         }
 
-        self.smoke_input(ctx);
-
         if self.painted_in_frame.is_some_and(|n| n < self.frames) {
             self.painted_in_frame = None;
             if let Some(doc) = self.tabs.current() {
@@ -757,10 +765,11 @@ impl GlimtApp {
     }
 
     /// Presses what a smoke test asks for, once the window has settled.
-    fn smoke_input(&mut self, ctx: &egui::Context) {
+    fn smoke_input(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         const SETTLED: u64 = 40;
         let menu = self.opts.smoke_menu.is_some();
-        if self.rehearsed || !(menu || self.opts.smoke_drop.is_some()) {
+        let print = self.opts.smoke_print.is_some();
+        if self.rehearsed || !(menu || print || self.opts.smoke_drop.is_some()) {
             return;
         }
         // A slow computer does not get that far in time.
@@ -772,6 +781,11 @@ impl GlimtApp {
             return;
         }
         self.rehearsed = true;
+        if let Some(file) = self.opts.smoke_print.clone() {
+            let output = (file != Path::new("dialog")).then_some(file);
+            self.print(output, ctx, frame);
+            println!("print_started={}", self.printing.is_some());
+        }
         #[cfg(target_os = "macos")]
         {
             if let Some(file) = &self.opts.smoke_drop {
@@ -862,6 +876,7 @@ impl GlimtApp {
                 | Command::FitPage
                 | Command::GoToPage
                 | Command::Bookmark => doc.is_some(),
+                Command::Print => self.printing.is_none() && doc.is_some_and(|d| d.view.is_some()),
                 Command::ShowRecent => !state.locks.recent,
                 _ => true,
             };
@@ -918,6 +933,7 @@ impl GlimtApp {
                 self.tabs.step(command == Command::NextTab);
                 self.tab_changed(ctx);
             }
+            Command::Print => self.print(None, ctx, frame),
             Command::Panel => self.toggle_panel(),
             Command::Search => self.set_panel(Some(Panel::Search)),
             Command::GoToPage => self.focus_page_input = true,
@@ -961,6 +977,110 @@ impl GlimtApp {
             _ => self.run_on_document(command),
         }
         ctx.request_repaint();
+    }
+
+    /// Opens the system's dialog for the current document.
+    fn print(&mut self, output: Option<PathBuf>, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.store.state.locks.print {
+            self.error = Some(OpenError {
+                title: strings::PRINT_LOCKED.to_string(),
+                message: strings::LOCKED.to_string(),
+            });
+            return;
+        }
+        let doc = self.tabs.current();
+        let Some((doc, view)) = doc.and_then(|d| Some((d, d.view.as_ref()?))) else {
+            return;
+        };
+        let page = view.current_page();
+        let size = view.size(page);
+        let pages = (page, view.page_count());
+        let wide = size.width > size.height;
+        let started = doc.printer().map_err(|e| e.to_string()).and_then(|p| {
+            let job = Job::new(p, pages, wide, output, ctx.clone());
+            print::start(&job, frame)?;
+            Ok(job)
+        });
+        match started {
+            Ok(job) => self.printing = Some(job),
+            Err(e) => {
+                eprintln!("glimt: could not print: {e}");
+                self.error = Some(OpenError {
+                    title: strings::PRINT_FAILED.to_string(),
+                    message: strings::PRINT_FAILED_TEXT.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Follows what is being printed. The window stays until it is done, as
+    /// the pages come from here.
+    fn follow_printing(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if crate::macos_open::take_quit() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let Some(job) = &self.printing else { return };
+        let phase = job.phase();
+        if let Phase::Ended(_) = &phase {
+            println!("printed={phase:?}");
+            if let Some((title, message)) = job.complaint() {
+                self.error = Some(OpenError { title, message });
+            }
+            self.printing = None;
+            if std::mem::take(&mut self.closing) && self.error.is_none() {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.closing = matches!(phase, Phase::Printing { .. });
+        }
+    }
+
+    /// How far the printing has come, over the pages.
+    fn printing_note(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.printing else { return };
+        let Phase::Printing { page, of } = job.phase() else {
+            return;
+        };
+        let text = strings::printing_page(page, of);
+        if self.closing {
+            let mut stay = false;
+            let modal = modal(ctx, "printing").show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(medium(&strings::PRINT_UNFINISHED, 16.0));
+                ui.add_space(6.0);
+                ui.label(strings::PRINT_CLOSES);
+                ui.label(RichText::new(text).weak());
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    stay = ui.button(strings::KEEP_OPEN).clicked();
+                    if ui.button(strings::PRINT_STOP).clicked() {
+                        job.cancel();
+                    }
+                });
+            });
+            if stay || modal.should_close() {
+                self.closing = false;
+            }
+            return;
+        }
+        egui::Area::new(egui::Id::unique("printing"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, self.top.height + 12.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(text);
+                        ui.add_space(6.0);
+                        if ui.button(strings::PRINT_STOP).clicked() {
+                            job.cancel();
+                        }
+                    });
+                });
+            });
     }
 
     /// Whether bookmarks in this document are kept when it is closed.
@@ -2077,6 +2197,8 @@ impl eframe::App for GlimtApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.timing(&ctx);
+        self.smoke_input(&ctx, frame);
+        self.follow_printing(&ctx);
         if self.frames == 1 {
             rescue_window(frame, &ctx);
         }
@@ -2100,6 +2222,7 @@ impl eframe::App for GlimtApp {
             || self.help
             || self.settings.is_some()
             || self.leaving.is_some()
+            || self.closing
             || self.opening.as_ref().is_some_and(|d| d.password.is_some());
         if !modal_open {
             self.shortcuts(&ctx, frame);
@@ -2156,6 +2279,7 @@ impl eframe::App for GlimtApp {
         self.link_modal(&ctx);
         self.help_modal(&ctx);
         self.error_modal(&ctx);
+        self.printing_note(&ctx);
         if modal_open {
             // A dialog covers the window, which can still be moved.
             egui::Area::new(egui::Id::unique("title bar"))
@@ -2588,6 +2712,7 @@ fn shortcut_list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
         (strings::BOOKMARK_PAGE.get(), one(Command::Bookmark)),
         (strings::SELECT_ALL.get(), one(Command::SelectAll)),
         (strings::COPY.get(), one(Command::Copy)),
+        (strings::PRINT_HINT.get(), one(Command::Print)),
         (strings::SETTINGS.get(), one(Command::Settings)),
         (strings::HELP.get(), one(Command::Help)),
     ]);
@@ -2622,8 +2747,6 @@ mod tests {
     use crate::document::Quality;
     use crate::language::Language;
     use crate::view::View;
-    use std::path::Path;
-    use std::sync::Arc;
 
     #[derive(Debug)]
     struct Dropped(PathBuf);
@@ -2684,6 +2807,7 @@ mod tests {
                 smoke_look: None,
                 smoke_menu: None,
                 smoke_drop: None,
+                smoke_print: None,
                 files,
             };
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -3613,6 +3737,85 @@ mod tests {
         assert_eq!(marked(&h), [0]);
         h.click_text(&strings::CLEAR_ANYWAY);
         assert!(marked(&h).is_empty() && h.app.store.bookmark_count() == 0);
+    }
+
+    /// A job that no system prints, so that the test decides how it goes.
+    fn job(h: &mut Harness) -> Arc<Job> {
+        let printer = h.doc().printer().unwrap();
+        let job = Job::new(printer, (0, 3), false, None, h.ctx.clone());
+        h.app.printing = Some(job.clone());
+        job
+    }
+
+    #[test]
+    fn the_window_waits_for_what_is_being_printed() {
+        language::choose(Some(language::Language::Swedish));
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until_sharp();
+        let job = job(&mut h);
+        h.step(|_| {});
+        assert!(!h.app.status(false, false).is_enabled(Command::Print));
+        job.set_phase(Phase::Printing { page: 2, of: 3 });
+        h.step(|_| {});
+        h.step(|_| {});
+        assert!(h.text("Skriver ut sida 2 av 3").is_some());
+        // The pages still come, though the tab is gone.
+        h.command(Command::CloseTab);
+        assert_eq!(h.app.tabs.len(), 0);
+        let mut strips = 0;
+        let count = |_| {
+            strips += 1;
+            Ok(())
+        };
+        let detail = glimt_core::Detail::Preview;
+        job.draw(1, glimt_core::PageSize::A4, detail, count)
+            .unwrap();
+        assert_eq!(strips, 1);
+
+        let close = |i: &mut egui::RawInput| {
+            let viewport = i.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.events.push(egui::ViewportEvent::Close);
+        };
+        h.asked.clear();
+        h.step(close);
+        assert!(h.asked.contains(&ViewportCommand::CancelClose));
+        h.step(|_| {});
+        h.step(|_| {});
+        assert!(h.text("Utskriften är inte klar").is_some());
+        h.asked.clear();
+        job.set_phase(Phase::Ended(Ok(())));
+        h.step(|_| {});
+        assert!(h.asked.contains(&ViewportCommand::Close));
+        assert!(h.app.printing.is_none() && h.app.error.is_none());
+    }
+
+    #[test]
+    fn printing_that_goes_wrong_is_told_of() {
+        let mut h = Harness::new(vec![core_file("tests/data/search.pdf")]);
+        h.until_sharp();
+        // A page that does not exist cannot be drawn.
+        let job = job(&mut h);
+        let detail = glimt_core::Detail::Paper(None);
+        job.draw(98, glimt_core::PageSize::A4, detail, |_| Ok(()))
+            .unwrap();
+        job.set_phase(Phase::Ended(Ok(())));
+        h.step(|_| {});
+        let error = h.app.error.take().unwrap();
+        assert!(error.message.contains("99"), "{}", error.message);
+        // The reader stopped it: nothing to tell.
+        let job = self::job(&mut h);
+        job.cancel();
+        job.set_phase(Phase::Ended(Err("stopped".into())));
+        h.step(|_| {});
+        assert!(h.app.printing.is_none() && h.app.error.is_none());
+        // There is no window here for the system to put its dialog in.
+        h.command(Command::Print);
+        assert!(h.app.printing.is_none());
+        assert!(h.app.error.take().is_some());
+        h.app.store.state.locks.print = true;
+        h.command(Command::Print);
+        let error = h.app.error.take().unwrap();
+        assert_eq!(error.title, strings::PRINT_LOCKED.get());
     }
 
     #[test]

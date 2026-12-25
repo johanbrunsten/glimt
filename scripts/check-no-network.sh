@@ -36,11 +36,19 @@ if [ "$(uname)" = Darwin ]; then
   python3 - "$pid" <<'P' || bad "the system does not refuse Glimt the network"
 import ctypes, os, sys
 check = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
 name = lambda s: ctypes.c_char_p(s.encode())
 for who, pid, expected in (("this script", os.getpid(), 0), ("Glimt", int(sys.argv[1]), 1)):
-    found = [check(pid, name(f"network-{w}"), 0) for w in ("outbound", "bind")]
+    found = [check(pid, f"network-{w}".encode(), 0) for w in ("outbound", "bind")]
     print(f"{who}: network refused {found}")
     if found != [expected] * 2:
+        sys.exit(1)
+# The print service of the computer is the only exception (D-040).
+PATH = 1
+for path, expected in (("cupsd", 0), ("cupsd2", 1), ("mDNSResponder", 1), ("syslog", 1)):
+    found = check(int(sys.argv[1]), b"network-outbound", PATH, name(f"/private/var/run/{path}"))
+    print(f"Glimt: {path} refused {found}")
+    if found != expected:
         sys.exit(1)
 P
   open=$(lsof -nP -a -i -p "$pid" 2>/dev/null || true)

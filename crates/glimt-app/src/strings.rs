@@ -116,6 +116,52 @@ pub fn empty_hint(shortcut: &str) -> String {
     }
 }
 
+pub const PRINT: Text = text("Skriv ut…", "Print…");
+pub const PRINT_HINT: Text = text("Skriv ut", "Print");
+/// What queues and print servers see, instead of the name of the file.
+pub const PRINT_JOB: Text = text("Dokument från Glimt", "Document from Glimt");
+pub const PRINT_LOCKED: Text = text("Utskrift är avstängd", "Printing is turned off");
+pub const PRINT_FAILED: Text = text("Det gick inte att skriva ut", "Couldn’t print");
+pub const PRINT_FAILED_TEXT: Text = text(
+    "Kontrollera att skrivaren är påslagen och ansluten, och försök igen.",
+    "Check that the printer is on and connected, and try again.",
+);
+pub const PRINT_INCOMPLETE: Text = text("Alla sidor skrevs inte ut", "Some pages weren’t printed");
+pub const PRINT_STOP: Text = text("Avbryt utskriften", "Cancel printing");
+pub const PRINT_UNFINISHED: Text = text("Utskriften är inte klar", "Printing isn’t finished");
+pub const PRINT_CLOSES: Text = text(
+    "Glimt stängs när alla sidor har skickats till skrivaren.",
+    "Glimt closes when all pages have been sent to the printer.",
+);
+pub const KEEP_OPEN: Text = text("Stäng inte", "Don’t close");
+
+pub fn printing_page(page: usize, of: usize) -> String {
+    let (page, of) = (thousands(page), thousands(of));
+    if english() {
+        format!("Printing page {page} of {of}")
+    } else {
+        format!("Skriver ut sida {page} av {of}")
+    }
+}
+
+/// `pages` from 0, in order. At least one.
+pub fn pages_not_printed(pages: &[usize]) -> String {
+    const LISTED: usize = 10;
+    let listed = pages.iter().take(LISTED).map(|p| (p + 1).to_string());
+    let mut list = listed.collect::<Vec<_>>().join(", ");
+    if pages.len() > LISTED {
+        list.push('…');
+    }
+    match (pages.len(), english()) {
+        (1, true) => format!("Page {list} couldn’t be drawn and is blank or incomplete."),
+        (_, true) => format!("Pages {list} couldn’t be drawn and are blank or incomplete."),
+        (1, false) => format!("Sida {list} gick inte att rita och är tom eller ofullständig."),
+        (_, false) => {
+            format!("Sidorna {list} gick inte att rita och är tomma eller ofullständiga.")
+        }
+    }
+}
+
 pub const MENU_FILE: Text = text("Arkiv", "File");
 pub const MENU_EDIT: Text = text("Redigera", "Edit");
 pub const MENU_VIEW: Text = text("Visa", "View");

@@ -271,6 +271,11 @@ impl Document {
         })
     }
 
+    /// The pages for a printer, also after the tab has been closed.
+    pub fn printer(&self) -> std::io::Result<glimt_core::PagePrinter> {
+        self.worker.printer()
+    }
+
     /// Handles worker events. `Err` means the document could not be opened.
     pub fn poll(&mut self, ctx: &egui::Context) -> Result<(), EngineError> {
         self.copy_when_known(ctx);

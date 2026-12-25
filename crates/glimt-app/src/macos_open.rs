@@ -18,23 +18,29 @@
 //! them, so three methods of its window delegate are wrapped. The folder is
 //! private and goes as soon as the file has been read into memory (D-029).
 //!
+//! Printing goes through AppKit's own panel. A view that is never on screen
+//! draws the pages when the system asks for them (D-040).
+//!
 //! All Objective-C code in Glimt lives in this module.
 
 use crate::app::TopRow;
 use crate::commands::{self, Command, Item, Status};
 use crate::drops::Incoming;
+use crate::print::{Job, Phase};
 use crate::strings::{self, mac, Text};
 use block2::{DynBlock, RcBlock};
 use eframe::egui::{Key, KeyboardShortcut};
-use objc2::encode::{Encode, Encoding};
+use glimt_core::{Detail, PageSize, Strip};
+use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::ffi;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Imp, Sel};
 use objc2::{class, msg_send, sel, ClassType};
 use objc2_foundation::{NSArray, NSString, NSURL};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// As in `packaging/macos/Info.plist`.
@@ -346,8 +352,9 @@ unsafe fn fill(parent: &AnyObject, items: &[Item], target: *mut AnyObject) {
 /// Makes the menu bar at the top of the screen. Call as [`install`].
 pub fn install_menu() -> Result<(), String> {
     // SAFETY: on the main thread, as for `install`. Standard AppKit selectors
-    // with correct signatures; the two methods added match their encodings,
-    // "v@:@" (void; self, _cmd, sender) and "B@:@" (BOOL on arm64). The
+    // with correct signatures; the methods added match their encodings,
+    // "v@:@" (void; self, _cmd, sender), "B@:@" (BOOL on arm64) and "Q@:@"
+    // (NSUInteger). The
     // delegate, the target of our entries, lives as long as the program.
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -367,9 +374,14 @@ pub fn install_menu() -> Result<(), String> {
             unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> Bool,
             Imp,
         >(validate_item);
+        let quit: Imp = std::mem::transmute::<
+            unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize,
+            Imp,
+        >(should_quit);
         for (selector, imp, types) in [
             (sel!(glimtMenu:), chosen, c"v@:@"),
             (sel!(validateMenuItem:), validate, c"B@:@"),
+            (sel!(applicationShouldTerminate:), quit, c"Q@:@"),
         ] {
             if !ffi::class_addMethod(class.cast_mut(), selector, imp, types.as_ptr()).as_bool() {
                 return Err("the delegate already handles menus".into());
@@ -567,6 +579,28 @@ unsafe extern "C-unwind" fn validate_item(
     Bool::new(bit(&ENABLED))
 }
 
+/// Pages are being printed, and the reader has asked to quit meanwhile.
+static BUSY: AtomicBool = AtomicBool::new(false);
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the reader has asked to quit since the last call, while busy.
+pub fn take_quit() -> bool {
+    QUIT.swap(false, Ordering::Relaxed)
+}
+
+unsafe extern "C-unwind" fn should_quit(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+    const CANCEL: usize = 0;
+    const NOW: usize = 1;
+    if !BUSY.load(Ordering::Relaxed) {
+        return NOW;
+    }
+    QUIT.store(true, Ordering::Relaxed);
+    if let Some(ctx) = WAKE.get() {
+        ctx.request_repaint();
+    }
+    CANCEL
+}
+
 /// Presses Cmd and a key as if on the keyboard (smoke tests).
 pub fn press_key(key: char) {
     let text = ns(&key.to_string());
@@ -616,9 +650,11 @@ pub fn click(x: f64, y: f64) {
 #[derive(Clone, Copy)]
 struct Point(f64, f64);
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Size(f64, f64);
 /// NSRect.
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Frame(Point, Size);
 
 // SAFETY: these are what AppKit declares: two doubles, and a pair of them.
@@ -1087,4 +1123,326 @@ pub fn rehearse_drop(file: &Path) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// NSRange.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Span {
+    from: usize,
+    count: usize,
+}
+
+// SAFETY: this is what Foundation declares.
+unsafe impl Encode for Span {
+    const ENCODING: Encoding = Encoding::Struct("_NSRange", &[usize::ENCODING, usize::ENCODING]);
+}
+// SAFETY: as above.
+unsafe impl RefEncode for Span {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+}
+
+/// CGContext, which is only used through pointers.
+#[repr(C)]
+struct Canvas([u8; 0]);
+
+// SAFETY: this is how AppKit names the type.
+unsafe impl RefEncode for Canvas {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGContext", &[]));
+}
+
+type Free = unsafe extern "C" fn(*mut c_void, *const c_void, usize);
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    static kCGColorSpaceSRGB: *const NSString;
+    fn CGColorSpaceCreateWithName(name: *const NSString) -> *mut c_void;
+    fn CGColorSpaceCreateDeviceGray() -> *mut c_void;
+    fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGDataProviderCreateWithData(
+        info: *mut c_void,
+        data: *const c_void,
+        size: usize,
+        free: Free,
+    ) -> *mut c_void;
+    fn CGDataProviderRelease(provider: *mut c_void);
+    fn CGImageCreate(
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bits_per_pixel: usize,
+        bytes_per_row: usize,
+        space: *mut c_void,
+        info: u32,
+        provider: *mut c_void,
+        decode: *const f64,
+        interpolate: bool,
+        intent: i32,
+    ) -> *mut c_void;
+    fn CGImageRelease(image: *mut c_void);
+    fn CGContextDrawImage(canvas: *mut Canvas, area: Frame, image: *mut c_void);
+    fn CGContextSetShouldAntialias(canvas: *mut Canvas, on: bool);
+}
+
+/// What is being printed. One at a time.
+static JOB: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+
+fn job() -> Option<Arc<Job>> {
+    JOB.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Opens the print panel over the window, for `job`. On the main thread. The
+/// pages are then printed on another one, which AppKit starts.
+pub fn print(job: &Arc<Job>) -> Result<(), String> {
+    let window = WINDOW.load(Ordering::Relaxed);
+    if window.is_null() {
+        return Err("no window".into());
+    }
+    let class = pages_class().ok_or("the class exists already")?;
+    // SAFETY: on the main thread, standard selectors with correct signatures.
+    // The operation keeps the view, and AppKit the operation, until it is
+    // done.
+    unsafe {
+        let shared: *mut AnyObject = msg_send![class!(NSPrintInfo), sharedPrintInfo];
+        let info: Retained<AnyObject> = msg_send![shared, copy];
+        // The pages find their own place on the paper.
+        let _: () = msg_send![&*info, setLeftMargin: 0.0f64];
+        let _: () = msg_send![&*info, setRightMargin: 0.0f64];
+        let _: () = msg_send![&*info, setTopMargin: 0.0f64];
+        let _: () = msg_send![&*info, setBottomMargin: 0.0f64];
+        let _: () = msg_send![&*info, setHorizontallyCentered: false];
+        let _: () = msg_send![&*info, setVerticallyCentered: false];
+        // NSPaperOrientationLandscape
+        let _: () = msg_send![&*info, setOrientation: isize::from(job.wide)];
+        if let Some(file) = &job.output {
+            let url = NSURL::fileURLWithPath(&ns(&file.to_string_lossy()));
+            let settings: Retained<AnyObject> = msg_send![&*info, dictionary];
+            let _: () = msg_send![&*info, setJobDisposition: &*ns("NSPrintSaveJob")];
+            let _: () = msg_send![&*settings, setObject: &*url,
+                forKey: &*ns("NSJobSavingURL")];
+        }
+        let size: Size = msg_send![&*info, paperSize];
+        let view: *mut AnyObject = msg_send![class, alloc];
+        let view: *mut AnyObject = msg_send![view, initWithFrame: Frame(Point(0.0, 0.0), size)];
+        let view = Retained::from_raw(view).ok_or("no view")?;
+        let operation: Retained<AnyObject> = msg_send![class!(NSPrintOperation),
+            printOperationWithView: &*view, printInfo: &*info];
+        // Queues and print servers show the name, and may keep it.
+        let _: () = msg_send![&*operation, setJobTitle: &*ns(&strings::PRINT_JOB)];
+        let _: () = msg_send![&*operation, setCanSpawnSeparateThread: true];
+        // The window says how far it has come.
+        let _: () = msg_send![&*operation, setShowsProgressPanel: false];
+        let _: () = msg_send![&*operation, setShowsPrintPanel: job.output.is_none()];
+        // Copies, pages, paper size, orientation and preview. Not scaling,
+        // which the pages would not follow.
+        const OPTIONS: usize = 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 17;
+        let panel: Retained<AnyObject> = msg_send![&*operation, printPanel];
+        let _: () = msg_send![&*panel, setOptions: OPTIONS];
+        *JOB.lock().unwrap_or_else(PoisonError::into_inner) = Some(job.clone());
+        BUSY.store(true, Ordering::Relaxed);
+        let _: () = msg_send![&*operation, runOperationModalForWindow: window,
+            delegate: &*view, didRunSelector: sel!(glimtPrinted:success:contextInfo:),
+            contextInfo: std::ptr::null_mut::<c_void>()];
+    }
+    Ok(())
+}
+
+/// The view that draws the pages.
+fn pages_class() -> Option<&'static AnyClass> {
+    static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+    *CLASS.get_or_init(|| {
+        let mut class = ClassBuilder::new(c"GlimtPages", class!(NSView))?;
+        // SAFETY: the functions have the types of the methods in NSView, and
+        // the last that of a `didRunSelector`.
+        unsafe {
+            class.add_method(
+                sel!(knowsPageRange:),
+                knows_pages as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            class.add_method(
+                sel!(locationOfPrintRect:),
+                page_corner as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            class.add_method(
+                sel!(rectForPage:),
+                page_area as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            class.add_method(sel!(drawRect:), draw_page as extern "C-unwind" fn(_, _, _));
+            class.add_method(
+                sel!(glimtPrinted:success:contextInfo:),
+                printed as extern "C-unwind" fn(_, _, _, _, _),
+            );
+        }
+        Some(class.register())
+    })
+}
+
+/// The operation that asks, and its settings.
+///
+/// # Safety
+/// Only while AppKit prints, on the thread that it does so on.
+unsafe fn operation() -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+    let operation: Option<Retained<AnyObject>> =
+        msg_send![class!(NSPrintOperation), currentOperation];
+    let operation = operation?;
+    let info: Option<Retained<AnyObject>> = msg_send![&*operation, printInfo];
+    Some((operation, info?))
+}
+
+/// The paper as it is chosen now.
+fn paper() -> Option<Size> {
+    // SAFETY: called when AppKit asks. Standard selectors with correct
+    // signatures.
+    unsafe { operation().map(|(_, info)| msg_send![&*info, paperSize]) }
+}
+
+extern "C-unwind" fn knows_pages(view: &AnyObject, _: Sel, pages: *mut Span) -> Bool {
+    let (Some(job), Some(paper)) = (job(), paper()) else {
+        return Bool::NO;
+    };
+    // SAFETY: AppKit gives a valid pointer. The view is ours, and nobody else
+    // uses it now.
+    unsafe {
+        let _: () = msg_send![view, setFrameSize: paper];
+        pages.write(Span {
+            from: 1,
+            count: job.pages,
+        });
+    }
+    Bool::YES
+}
+
+/// Every page is in the same place; which one it is, the operation knows.
+extern "C-unwind" fn page_area(_: &AnyObject, _: Sel, _: isize) -> Frame {
+    Frame(Point(0.0, 0.0), paper().unwrap_or(Size(0.0, 0.0)))
+}
+
+/// The corner of the paper. AppKit would add the margins of the printer, which
+/// the pages already keep.
+extern "C-unwind" fn page_corner(_: &AnyObject, _: Sel, _: Frame) -> Point {
+    Point(0.0, 0.0)
+}
+
+extern "C-unwind" fn draw_page(_: &AnyObject, _: Sel, _: Frame) {
+    // Never unwind into AppKit.
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: called by AppKit. Standard selectors with correct
+        // signatures; the canvas is that of the page.
+        unsafe {
+            let (Some(job), Some((operation, info))) = (job(), operation()) else {
+                return;
+            };
+            let page: isize = msg_send![&*operation, currentPage];
+            let Some(page) = usize::try_from(page).ok().and_then(|p| p.checked_sub(1)) else {
+                return;
+            };
+            let quality: isize = msg_send![&*operation, preferredRenderingQuality];
+            let detail = if quality == 0 {
+                Detail::Paper(None)
+            } else {
+                Detail::Preview
+            };
+            if detail != Detail::Preview {
+                if job.is_cancelled() {
+                    let _: () = msg_send![&*info, setJobDisposition: &*ns("NSPrintCancelJob")];
+                    return;
+                }
+                let range: Span = msg_send![&*operation, pageRange];
+                job.set_phase(Phase::Printing {
+                    page: job.count_page(),
+                    of: range.count.min(job.pages),
+                });
+            }
+            let context: *mut AnyObject = msg_send![class!(NSGraphicsContext), currentContext];
+            let canvas: *mut Canvas = msg_send![context, CGContext];
+            if canvas.is_null() {
+                return;
+            }
+            let paper: Size = msg_send![&*info, paperSize];
+            let room: Frame = msg_send![&*info, imageablePageBounds];
+            // From the lower left corner of the paper to the upper left of
+            // where the printer can print.
+            let (left, top) = (room.0 .0, room.0 .1 + room.1 .1);
+            let room = PageSize {
+                width: room.1 .0.min(paper.0) as f32,
+                height: room.1 .1.min(paper.1) as f32,
+            };
+            CGContextSetShouldAntialias(canvas, false);
+            let _ = job.draw(page, room, detail, |strip| {
+                let (l, t, r, b) = strip.area;
+                let corner = Point(left + f64::from(l), top - f64::from(b));
+                let area = Frame(corner, Size(f64::from(r - l), f64::from(b - t)));
+                put(canvas, area, strip);
+                Ok(())
+            });
+        }
+    });
+}
+
+/// # Safety
+/// With a live canvas.
+unsafe fn put(canvas: *mut Canvas, area: Frame, strip: Strip) {
+    unsafe extern "C" fn free(owner: *mut c_void, _: *const c_void, _: usize) {
+        // SAFETY: the box made below. The system calls this once.
+        drop(unsafe { Box::from_raw(owner.cast::<Vec<u8>>()) });
+    }
+    let (width, height) = (strip.width as usize, strip.height as usize);
+    let channels = if strip.grey { 1 } else { 3 };
+    // The system may keep the picture until the page is done.
+    let pixels = Box::new(strip.pixels);
+    let (data, size) = (pixels.as_ptr().cast::<c_void>(), pixels.len());
+    let provider = CGDataProviderCreateWithData(Box::into_raw(pixels).cast(), data, size, free);
+    let space = if strip.grey {
+        CGColorSpaceCreateDeviceGray()
+    } else {
+        CGColorSpaceCreateWithName(kCGColorSpaceSRGB)
+    };
+    let image = CGImageCreate(
+        width,
+        height,
+        8,
+        8 * channels,
+        width * channels,
+        space,
+        0,
+        provider,
+        std::ptr::null(),
+        true,
+        0,
+    );
+    if !image.is_null() {
+        CGContextDrawImage(canvas, area, image);
+        CGImageRelease(image);
+    }
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+}
+
+/// The panel was closed without printing, or all has been handed over.
+extern "C-unwind" fn printed(
+    _: &AnyObject,
+    _: Sel,
+    _: *mut AnyObject,
+    success: Bool,
+    _: *mut c_void,
+) {
+    let job = JOB.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(job) = job else { return };
+    // Before any page: the reader changed their mind.
+    let failed = !success.as_bool() && matches!(job.phase(), Phase::Printing { .. });
+    let result = if failed && !job.is_cancelled() {
+        Err("the system stopped it".into())
+    } else {
+        Ok(())
+    };
+    job.set_phase(Phase::Ended(result));
+    BUSY.store(false, Ordering::Relaxed);
+    // A window that is hidden does not get to know that the reader has quit.
+    if take_quit() {
+        // SAFETY: on the main thread, standard selectors.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app, terminate: std::ptr::null_mut::<AnyObject>()];
+        }
+    }
 }

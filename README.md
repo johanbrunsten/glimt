@@ -50,6 +50,7 @@ Visas även i Glimt med **F1** eller **Hjälp → Kortkommandon**.
 | Nästa / föregående träff | Enter / Skift+Enter, Cmd+G / Cmd+Skift+G | Enter / Skift+Enter, F3 / Skift+F3 |
 | Gå till sida | Cmd+Option+G | Ctrl+G |
 | Lägg till / ta bort bokmärke på sidan (från 0.3) | Cmd+D | Ctrl+D |
+| Skriv ut (från 0.3) | Cmd+P | Ctrl+P |
 | En sida (Anpassa sida) eller 90 % av fönstret ner / upp | Mellanslag, Page Down / Skift+mellanslag, Page Up | samma |
 | Första / sista sidan | Home / End | samma |
 
@@ -119,7 +120,7 @@ Sidor med mycket tung vektorgrafik tar längre, cirka 310 ms för testfilen. En 
 - **Flera Glimt samtidigt på Windows:** varje fil som öppnas från Utforskaren startar ett eget fönster. Bara det första sparar sina flikar och inställningar, men läsplatsen sparas från alla.
 - **En fil som redan är öppen** öppnas inte en gång till. Glimt visar dess flik och läser inte om filen.
 - **Krascher i PDF-motorn:** fel i Rust-koden fångas, och en trasig sida markeras som felaktig. Ett minnesfel i MuPDF:s C-kod kan däremot inte fångas och avslutar appen. Glimt sparar öppna flikar och läsplats löpande, högst en gång i sekunden. Kraschar Glimt inom tio sekunder efter att flikarna har öppnats igen, frågar den innan den försöker på nytt. Över 30 000 körningar med hela och skadade testfiler gav ett minnesfel, som är rättat. Separat arbetsprocess är ett möjligt framtida steg.
-- Inget av följande ingår i version 1: annotering, formulär, redigering, utskrift, uppläsning eller uppslagsvy.
+- Inget av följande ingår i version 1: annotering, formulär, redigering, uppläsning eller uppslagsvy.
 
 ## Bygga själv
 
