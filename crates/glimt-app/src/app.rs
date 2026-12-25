@@ -784,6 +784,7 @@ impl GlimtApp {
         if let Some(file) = self.opts.smoke_print.clone() {
             let output = (file != Path::new("dialog")).then_some(file);
             self.print(output, ctx, frame);
+            println!("print_started={}", self.printing.is_some());
         }
         #[cfg(target_os = "macos")]
         {

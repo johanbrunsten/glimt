@@ -288,13 +288,7 @@ jobs:
             powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \$s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \$b = New-Object System.Drawing.Bitmap \$s.Width, \$s.Height; [System.Drawing.Graphics]::FromImage(\$b).CopyFromScreen(\$s.Location, [System.Drawing.Point]::Empty, \$s.Size); \$b.Save('$(cygpath -w "$PWD")\pictures\screen-$look.png')" || echo "::warning::no picture of the screen"
             wait $pid || { cat screen.txt; exit 1; }
           done
-          # The system's print dialog. It waits for an answer that never comes.
-          GLIMT_SMOKE_SECONDS=60 GLIMT_SMOKE_LOOK=light GLIMT_SMOKE_PRINT=dialog "$B" $D > print.txt 2>&1 & pid=$!
-          sleep 12
-          powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \$s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \$b = New-Object System.Drawing.Bitmap \$s.Width, \$s.Height; [System.Drawing.Graphics]::FromImage(\$b).CopyFromScreen(\$s.Location, [System.Drawing.Point]::Empty, \$s.Size); \$b.Save('$(cygpath -w "$PWD")\pictures\print-dialog.png')" || echo "::warning::no picture of the dialog"
-          kill $pid || true
-          wait $pid || true
-          cat print.txt
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-print-dialog.ps1 "$B" "$D" pictures/print-dialog.png || failed=1
           exit $failed
 
       - uses: actions/upload-artifact@v7
