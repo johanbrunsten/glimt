@@ -51,7 +51,8 @@ def check(path):
     print(f"{path}: red square {wide}x{high}, {left} and {right} beside the frame of {width}")
     if abs(wide - high) > 0.05 * wide:
         sys.exit("::error::the page is cut off at the top or the left")
-    if abs(left - right) > 0.01 * width or left > 0.1 * width:
+    # An A4 page on Letter has more white beside it than on A4.
+    if abs(left - right) > 0.01 * width or left > 0.15 * width:
         sys.exit("::error::the page is not in the middle of the paper")
 
 
