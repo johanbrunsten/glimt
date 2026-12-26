@@ -35,7 +35,7 @@ block2 = "0.6.2"
 
 [target.'cfg(windows)'.dependencies]
 # Receiving mail attachments (already in the tree via wgpu).
-windows = { version = "0.62.2", default-features = false, features = [
+windows = { version = "0.101.0", default-features = false, features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory",
     "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell",
