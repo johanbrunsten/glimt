@@ -1,0 +1,33 @@
+name: Icon
+
+# Compiles the Liquid Glass icon when its source changes (D-041). It needs
+# Xcode 27. Take Assets.car from the run and commit it.
+on:
+  pull_request:
+    paths:
+      - "assets/icon/Glimt.icon/**"
+      - "scripts/compile-icon.sh"
+      - ".github/workflows/icon.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: icon-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  icon:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/compile-icon.sh preview.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: icon
+          path: |
+            assets/icon/Assets.car
+            preview.png
+          if-no-files-found: error

@@ -627,7 +627,7 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 **Underlag:** ritad av användaren i Affinity och Icon Composer, efter flera förslag. Kraven var att ikonen inte är mörk, att motivet går ända ut till kanten och att accentfärgen är med.
 
 - **Ett blått ark med nedre högra hörnet uppvikt**, över Glimts accentgula (`#FFE3A3` till `#F0AE4A`). I mörkt läge är arket djupblått.
-- **Förlagan är `assets/icon/Glimt.icon`.** macOS 26 visar den direkt, med Liquid Glass och eget mörkt läge. `scripts/package-macos.sh` kompilerar den med `actool` från Xcode 26 eller senare. Saknas det stoppar CI, medan ett lokalt bygge varnar och får den platta ikonen.
+- **Förlagan är `assets/icon/Glimt.icon`.** macOS 26 visar den direkt, med Liquid Glass och eget mörkt läge. Den måste kompileras med Xcode 27, eftersom Xcode 26 inte läste filen från Icon Composer. Resultatet, `Assets.car`, ligger i repot, så att ett vanligt bygge klarar sig utan Xcode 27. När `Glimt.icon` ändras kompilerar arbetsflödet Icon (`scripts/compile-icon.sh`) en ny fil att lägga in.
 - **Windows och macOS 12–15 får `glimt-1024.png`**, som är exporterad från Icon Composer. `scripts/make_icons.py` gör `.ico` och `.icns` av den med Chrome, som bara behövs när ikonen ändras.
 - **Högst 24 px har en egen, enklare ritning** på hela pixlar, eftersom vikningen annars blir grumlig.
 - **Titelraden och aktivitetsfältet på Windows** får 256 px-bilden förminskad av eframe, alltså inte den enklare ritningen.

@@ -3,7 +3,7 @@
 to PNG, ICO and ICNS.
 
 The icon is designed in Icon Composer: assets/icon/Glimt.icon, which macOS 26
-shows as it is (scripts/package-macos.sh compiles it). Everything else gets
+shows as it is (scripts/compile-icon.sh compiles it). Everything else gets
 glimt-1024.png, exported from there. At 24 px and below that one turns to
 mush, so `small` draws a plain one on whole pixels. Outputs are committed;
 rerun after a new export:
