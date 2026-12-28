@@ -1,0 +1,43 @@
+name: Icon lab
+# Temporary: finds out what the compiled icon weighs and what macOS 15 shows.
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          mkdir -p lab
+          act() { n=$1; shift; mkdir -p lab/$n; echo "=== $n: $*"; xcrun actool "$PWD/assets/icon/Glimt.icon" --compile "$PWD/lab/$n" --app-icon Glimt --output-partial-info-plist /tmp/$n.plist --platform macosx --target-device mac --output-format human-readable-text --errors --warnings --notices "$@" || true; ls -l lab/$n; }
+          act t12 --minimum-deployment-target 12.0
+          act t26 --minimum-deployment-target 26.0
+          act t27 --minimum-deployment-target 27.0
+          act t26flag --minimum-deployment-target 26.0 --enable-icon-stack-fallback-generation=disabled
+          act t26alone --minimum-deployment-target 26.0 --standalone-icon-behavior none
+          echo "=== info"; xcrun assetutil --info lab/t26/Assets.car
+          echo "=== help"; xcrun assetutil --help 2>&1 || true; man assetutil | col -b | head -80 || true
+          cp /tmp/t26.plist lab/
+      - uses: actions/upload-artifact@v7
+        with: { name: lab, path: lab }
+  show:
+    needs: compile
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v8
+        with: { name: lab, path: lab }
+      - run: |
+          iconutil -c iconset assets/icon/glimt.icns -o /tmp/ours.iconset && ls -l /tmp/ours.iconset || echo "iconutil refuses ours"
+          git show origin/main:assets/icon/glimt.icns > /tmp/old.icns
+          mk() { A=/tmp/$1.app/Contents; mkdir -p $A/MacOS $A/Resources; cp /usr/bin/true $A/MacOS/glimt; sed "s/@VERSION@/0/g;s/glimt.glimt/glimt.$1/;s/brunsten.glimt/brunsten.$1/" packaging/macos/Info.plist > $A/Info.plist; [ -z "$2" ] || cp "$2" $A/Resources/glimt.icns; [ -z "$3" ] || { cp "$3" $A/Resources/Assets.car; plutil -insert CFBundleIconName -string Glimt $A/Info.plist; }; echo "=== $1"; swift scripts/icon-preview.swift /tmp/$1.app /tmp/$1.png || true; }
+          mk old /tmp/old.icns ""
+          mk ours assets/icon/glimt.icns ""
+          mk both assets/icon/glimt.icns lab/t26/Assets.car
+          mk both12 assets/icon/glimt.icns lab/t12/Assets.car
+          mk car "" lab/t12/Assets.car
+          mk actool lab/t12/Glimt.icns ""
