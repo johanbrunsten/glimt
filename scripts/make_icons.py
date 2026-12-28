@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Render the Glimt icon (a blue sheet with its corner folded up, and light
-under it) to PNG, ICO and ICNS.
+"""Render the Glimt icon (a blue sheet with its corner folded up over amber)
+to PNG, ICO and ICNS.
 
-The drawings are assets/icon/glimt-windows.svg and glimt-macos.svg. At 32 px
-and below they turn to mush, so `small` draws a plain one on whole pixels.
-Outputs are committed; rerun after changing the design:
+The icon is designed in Icon Composer: assets/icon/Glimt.icon, which macOS 26
+shows as it is (scripts/package-macos.sh compiles it). Everything else gets
+glimt-1024.png, exported from there. At 24 px and below that one turns to
+mush, so `small` draws a plain one on whole pixels. Outputs are committed;
+rerun after a new export:
 
     python3 scripts/make_icons.py [path to Chrome or Chromium]
 
@@ -22,11 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "assets" / "icon"
 
-SHEET, UNDERSIDE, LIGHT = "#3E9BEF", "#FFEFCF", "#F0AE4A"
+SHEET, UNDERSIDE, LIGHT = "#46B0E0", "#E4ECEC", "#F0AE4A"
 
 WINDOWS = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 MACOS = (16, 32, 64, 128, 256, 512, 1024)
-SMALL = 32  # the largest size that gets the plain drawing
+MARGIN = 100 / 1024  # around the icon on macOS, as Apple's grid has it
+SMALL = 24  # the largest size that gets the plain drawing
 
 CHROMES = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -40,10 +43,10 @@ CHROMES = (
 
 def small(n, macos):
     """The plain drawing. Every edge but the fold lies between two pixels."""
-    margin = round(n * 0.09) if macos else 0
+    margin = round(n * MARGIN) if macos else 0
     w = n - 2 * margin
-    f = round(w * 0.4)
-    r = w * 0.225 if macos else 0
+    f = round(w * 0.45)
+    r = w * 0.225
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {n} {n}" width="{n}" height="{n}">
 <clipPath id="tile"><rect width="{w}" height="{w}" rx="{r}"/></clipPath>
 <g transform="translate({margin} {margin})" clip-path="url(#tile)">
@@ -57,16 +60,16 @@ def rasterise(chrome, name, sizes):
     """RGBA pixels for each size, taken from one screenshot of them all."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        shutil.copy(OUT / f"glimt-{name}.svg", tmp / "large.svg")
+        shutil.copy(OUT / "glimt-1024.png", tmp / "large.png")
         images, top, places = "", 0, {}
         for n in sizes:
-            source = "large.svg"
+            source, margin = "large.png", n * MARGIN if name == "macos" else 0
             if n <= SMALL:
-                source = f"{n}.svg"
+                source, margin = f"{n}.svg", 0
                 (tmp / source).write_text(small(n, name == "macos"))
             images += (
-                f'<img src="{source}" style="position:absolute;left:0;top:{top}px;'
-                f'width:{n}px;height:{n}px">'
+                f'<img src="{source}" style="position:absolute;left:{margin}px;top:{top + margin}px;'
+                f'width:{n - 2 * margin}px;height:{n - 2 * margin}px">'
             )
             places[n] = top
             top += n
