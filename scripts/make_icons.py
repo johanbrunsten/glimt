@@ -27,7 +27,7 @@ OUT = ROOT / "assets" / "icon"
 SHEET, UNDERSIDE, LIGHT = "#46B0E0", "#E4ECEC", "#F0AE4A"
 
 WINDOWS = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-MACOS = (16, 32, 64, 128, 256, 512, 1024)
+MACOS = (16, 32, 64, 128, 256, 512)  # 1024 alone would add 0.7 MB to the app
 MARGIN = 100 / 1024  # around the icon on macOS, as Apple's grid has it
 SMALL = 24  # the largest size that gets the plain drawing
 
@@ -193,9 +193,9 @@ def argb(rows):
 
 def icns(images, pngs):
     parts = [(b"ic04", argb(images[16])), (b"ic05", argb(images[32]))]
-    # 16@2x, 32@2x, 128, 128@2x, 256, 256@2x, 512, 512@2x
+    # 16@2x, 32@2x, 128, 128@2x, 256, 256@2x, 512
     slots = (("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256))
-    slots += (("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024))
+    slots += (("ic08", 256), ("ic14", 512), ("ic09", 512))
     parts += [(tag.encode(), pngs[n]) for tag, n in slots]
     body = b"".join(tag + struct.pack(">I", len(data) + 8) + data for tag, data in parts)
     return b"icns" + struct.pack(">I", len(body) + 8) + body

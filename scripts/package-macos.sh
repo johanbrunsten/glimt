@@ -41,4 +41,5 @@ codesign --verify --strict --verbose=2 "$APP"
 
 # ditto keeps attributes and the signature intact.
 (cd "$OUT" && ditto -c -k --keepParent Glimt.app Glimt-macos-arm64.zip)
+ls -l "$APP/Contents/Resources" "$OUT/Glimt-macos-arm64.zip"
 echo "built $APP and $OUT/Glimt-macos-arm64.zip (version $VERSION)"

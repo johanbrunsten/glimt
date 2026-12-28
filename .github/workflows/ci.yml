@@ -386,6 +386,11 @@ jobs:
           mv icon/assets/icon/Assets.car assets/icon/Assets.car
           scripts/package-macos.sh target/release/glimt dist
 
+      # macos-15 has no Liquid Glass, so this is the icon of earlier systems.
+      - name: Icon (macOS)
+        if: runner.os == 'macOS'
+        run: swift scripts/icon-preview.swift dist/Glimt.app dist/icon-macos-15.png
+
       - name: Apple Events smoke test (macOS)
         if: runner.os == 'macOS'
         run: scripts/smoke-macos-open.sh dist/Glimt.app
@@ -397,6 +402,7 @@ jobs:
             dist/glimt-windows-x64.exe
             dist/glimt-windows-x64.zip
             dist/Glimt-macos-arm64.zip
+            dist/icon-macos-15.png
           if-no-files-found: error
 
   release:

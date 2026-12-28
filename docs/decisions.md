@@ -630,4 +630,5 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 - **Förlagan är `assets/icon/Glimt.icon`.** macOS 26 visar den direkt, med Liquid Glass och eget mörkt läge. Den måste kompileras med Xcode 27, eftersom Xcode 26 inte läste filen från Icon Composer. CI gör det i ett eget jobb (`scripts/compile-icon.sh`) och lämnar över `Assets.car` till paketeringen. Utan den filen varnar ett lokalt bygge och får den platta ikonen.
 - **Windows och macOS 12–15 får `glimt-1024.png`**, som är exporterad från Icon Composer. `scripts/make_icons.py` gör `.ico` och `.icns` av den med Chrome, som bara behövs när ikonen ändras.
 - **Högst 24 px har en egen, enklare ritning** på hela pixlar, eftersom vikningen annars blir grumlig.
+- **Storleken hålls nere:** `Assets.car` innehåller bara vektorlagren för macOS 26 och senare, och `.icns` slutar vid 512 px. Annars hade appen vuxit med drygt 3 MB, mot högst 1 MB fram till 0.5 enligt `roadmap.md`.
 - **Titelraden och aktivitetsfältet på Windows** får 256 px-bilden förminskad av eframe, alltså inte den enklare ritningen.
