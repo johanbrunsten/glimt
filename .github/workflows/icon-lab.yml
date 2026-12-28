@@ -11,15 +11,21 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           mkdir -p lab
-          act() { n=$1; shift; mkdir -p lab/$n; echo "=== $n: $*"; xcrun actool "$PWD/assets/icon/Glimt.icon" --compile "$PWD/lab/$n" --app-icon Glimt --output-partial-info-plist /tmp/$n.plist --platform macosx --target-device mac --output-format human-readable-text --errors --warnings --notices "$@" || true; ls -l lab/$n; }
-          act t12 --minimum-deployment-target 12.0
-          act t26 --minimum-deployment-target 26.0
-          act t27 --minimum-deployment-target 27.0
-          act t26flag --minimum-deployment-target 26.0 --enable-icon-stack-fallback-generation=disabled
-          act t26alone --minimum-deployment-target 26.0 --standalone-icon-behavior none
-          echo "=== info"; xcrun assetutil --info lab/t26/Assets.car
-          echo "=== help"; xcrun assetutil --help 2>&1 || true; man assetutil | col -b | head -80 || true
-          cp /tmp/t26.plist lab/
+          scripts/compile-icon.sh lab/preview-full.png
+          C=assets/icon/Assets.car
+          mkdir lab/t26 lab/t12 lab/s1 lab/s2 lab/sub
+          cp $C lab/t26/; cp $C lab/t12/
+          xcrun assetutil --info $C | grep -B40 -A12 '"PixelWidth"' | grep -E '"(Scale|Idiom|PixelWidth|SizeOnDisk|RenditionName|Appearance|AssetType)"' | paste -sd' ' - | tr -s ' '
+          see() { mkdir -p /tmp/$1.app/Contents/MacOS /tmp/$1.app/Contents/Resources; A=/tmp/$1.app/Contents; cp /usr/bin/true $A/MacOS/glimt; sed "s/@VERSION@/0/g;s/brunsten.glimt/brunsten.$1/" packaging/macos/Info.plist > $A/Info.plist; plutil -insert CFBundleIconName -string Glimt $A/Info.plist; cp $2 $A/Resources/Assets.car; cp assets/icon/glimt.icns $A/Resources/; swift scripts/icon-preview.swift /tmp/$1.app lab/preview-$1.png || true; }
+          for s in 1 2; do
+            echo "=== thinned to scale $s"
+            xcrun assetutil -s $s -o lab/s$s/Assets.car $C || true; ls -l lab/s$s
+            xcrun assetutil --info lab/s$s/Assets.car | grep -E '"(AssetType|PixelWidth)"' | sort | uniq -c
+            see s$s lab/s$s/Assets.car
+          done
+          see full $C
+          cmp lab/preview-full.png lab/preview-s1.png && echo "s1 looks the same" || true
+          cmp lab/preview-full.png lab/preview-s2.png && echo "s2 looks the same" || true
       - uses: actions/upload-artifact@v7
         with: { name: lab, path: lab }
   show:
@@ -40,4 +46,5 @@ jobs:
           mk both assets/icon/glimt.icns lab/t26/Assets.car
           mk both12 assets/icon/glimt.icns lab/t12/Assets.car
           mk car "" lab/t12/Assets.car
-          mk actool lab/t12/Glimt.icns ""
+          mk thin1 assets/icon/glimt.icns lab/s1/Assets.car
+          mk thin2 assets/icon/glimt.icns lab/s2/Assets.car
