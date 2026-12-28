@@ -621,3 +621,13 @@ Hopp mellan fax-ritningar med samma fönsterstorlek tog 76–125 ms i stället f
 **Mätt** (M1 Pro, release, till PDF-fil, från programstart, en körning): 40 skannade sidor 7 s, 300 blandade sidor 28 s med högst 742 MB minne, 20 sidor mycket tung vektorgrafik 42 s.
 
 **Kontroll:** `scripts/check-print.sh` skriver ut till fil på båda systemen och kontrollerar färg, sidantal och att sidan ligger mitt på papperet. `GLIMT_SMOKE_PRINT=dialog` öppnar dialogen. En riktig skrivare måste provas för hand.
+
+## D-041 Ny appikon (2026-12-28)
+
+**Underlag:** vald av användaren bland fyra färgförslag. Kraven var att ikonen inte är mörk, att motivet går ända ut till kanten och att accentfärgen är med.
+
+- **Ett blått ark med nedre högra hörnet uppvikt.** Undersidan och ljuset under vecket har Glimts accentfärger, `#F0AE4A` och ljusare toner.
+- **Två förlagor:** kvadratisk för Windows (`glimt-windows.svg`) och med rundade hörn och marginal för macOS (`glimt-macos.svg`).
+- **Högst 32 px har en egen, enklare ritning** på hela pixlar, utan toningar. Den görs i `scripts/make_icons.py`.
+- **Skriptet rastrerar med Chrome** i stället för egen geometri, eftersom toningar och mjuk skugga annars måste skrivas två gånger. Det behövs bara när ikonen ändras, aldrig för att bygga Glimt. `iconutil` behövs inte längre.
+- **Titelraden och aktivitetsfältet på Windows** får 256 px-bilden förminskad av eframe, alltså inte den enklare ritningen.
