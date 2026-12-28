@@ -5,3 +5,5 @@
 # Your own PDFs for local benchmarking.
 /bench/local/
 .DS_Store
+# Compiled from Glimt.icon (scripts/compile-icon.sh).
+/assets/icon/Assets.car

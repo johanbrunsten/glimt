@@ -20,10 +20,19 @@ rm -rf "$APP" "$OUT/Glimt-macos-arm64.zip"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN" "$APP/Contents/MacOS/glimt"
-# macOS 26 and later show Assets.car (scripts/compile-icon.sh), earlier ones the other.
-cp "$ROOT/assets/icon/Assets.car" "$ROOT/assets/icon/glimt.icns" "$APP/Contents/Resources/"
+cp "$ROOT/assets/icon/glimt.icns" "$APP/Contents/Resources/glimt.icns"
 sed "s/@VERSION@/$VERSION/g" "$ROOT/packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# macOS 26 and later show this one, with Liquid Glass (D-041).
+if [ -f "$ROOT/assets/icon/Assets.car" ]; then
+    cp "$ROOT/assets/icon/Assets.car" "$APP/Contents/Resources/Assets.car"
+    plutil -insert CFBundleIconName -string Glimt "$APP/Contents/Info.plist"
+elif [ -n "${CI:-}" ]; then
+    echo "assets/icon/Assets.car is missing" >&2
+    exit 1
+else
+    echo "warning: flat icon only; run scripts/compile-icon.sh first for the other" >&2
+fi
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
 # Ad hoc signature (required on Apple Silicon). One executable, so no --deep.

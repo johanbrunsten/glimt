@@ -21,8 +21,6 @@
 	<string>io.github.johanbrunsten.glimt</string>
 	<key>CFBundleIconFile</key>
 	<string>glimt</string>
-	<key>CFBundleIconName</key>
-	<string>Glimt</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compile assets/icon/Glimt.icon to Assets.car, the Liquid Glass icon that
-# macOS 26 and later show (D-041). The result is committed.
+# macOS 26 and later show (D-041), for scripts/package-macos.sh.
 #
 #   scripts/compile-icon.sh [preview.png]
 #
@@ -30,6 +30,7 @@ mkdir -p "$APP/MacOS" "$APP/Resources"
 cp /usr/bin/true "$APP/MacOS/glimt"
 cp "$ICONS/Assets.car" "$ICONS/glimt.icns" "$APP/Resources/"
 sed "s/@VERSION@/0/g" "$ICONS/../../packaging/macos/Info.plist" > "$APP/Info.plist"
+plutil -insert CFBundleIconName -string Glimt "$APP/Info.plist"
 cat > "$TMP/preview.swift" <<'SWIFT'
 import AppKit
 let icon = NSWorkspace.shared.icon(forFile: CommandLine.arguments[1])
