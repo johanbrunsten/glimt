@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:2;">
+    <g transform="matrix(0.24,0,0,0.24,0,0)">
+        <path d="M0,0L0,4266.667L1912.622,4266.667C2286.402,4260.91 2604.664,4069.818 2726,3951L4208,2300C4254.137,2256.12 4266.13,2218.251 4266.667,2176.333L4266.667,0L0,0Z" style="fill:url(#_Linear1);"/>
+    </g>
+    <defs>
+        <linearGradient id="_Linear1" x1="0" y1="0" x2="1" y2="0" gradientUnits="userSpaceOnUse" gradientTransform="matrix(3291.666667,3308.333333,-3308.333333,3291.666667,0,0)"><stop offset="0" style="stop-color:rgb(38,104,158);stop-opacity:1"/><stop offset="0.35" style="stop-color:rgb(31,93,146);stop-opacity:1"/><stop offset="0.73" style="stop-color:rgb(20,72,122);stop-opacity:1"/><stop offset="0.82" style="stop-color:rgb(28,84,135);stop-opacity:1"/><stop offset="0.91" style="stop-color:rgb(62,128,181);stop-opacity:1"/><stop offset="0.96" style="stop-color:rgb(54,118,171);stop-opacity:1"/><stop offset="0.98" style="stop-color:rgb(41,104,157);stop-opacity:1"/><stop offset="1" style="stop-color:rgb(30,91,143);stop-opacity:1"/></linearGradient>
+    </defs>
+</svg>

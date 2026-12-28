@@ -1,0 +1,50 @@
+name: Icon lab
+# Temporary: finds out what the compiled icon weighs and what macOS 15 shows.
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          mkdir -p lab
+          scripts/compile-icon.sh lab/preview-full.png
+          C=assets/icon/Assets.car
+          mkdir lab/t26 lab/t12 lab/s1 lab/s2 lab/sub
+          cp $C lab/t26/; cp $C lab/t12/
+          xcrun assetutil --info $C | grep -B40 -A12 '"PixelWidth"' | grep -E '"(Scale|Idiom|PixelWidth|SizeOnDisk|RenditionName|Appearance|AssetType)"' | paste -sd' ' - | tr -s ' '
+          see() { mkdir -p /tmp/$1.app/Contents/MacOS /tmp/$1.app/Contents/Resources; A=/tmp/$1.app/Contents; cp /usr/bin/true $A/MacOS/glimt; sed "s/@VERSION@/0/g;s/brunsten.glimt/brunsten.$1/" packaging/macos/Info.plist > $A/Info.plist; plutil -insert CFBundleIconName -string Glimt $A/Info.plist; cp $2 $A/Resources/Assets.car; cp assets/icon/glimt.icns $A/Resources/; swift scripts/icon-preview.swift /tmp/$1.app lab/preview-$1.png || true; }
+          for s in 1 2; do
+            echo "=== thinned to scale $s"
+            xcrun assetutil -s $s -o lab/s$s/Assets.car $C || true; ls -l lab/s$s
+            xcrun assetutil --info lab/s$s/Assets.car | grep -E '"(AssetType|PixelWidth)"' | sort | uniq -c
+            see s$s lab/s$s/Assets.car
+          done
+          see full $C
+          cmp lab/preview-full.png lab/preview-s1.png && echo "s1 looks the same" || true
+          cmp lab/preview-full.png lab/preview-s2.png && echo "s2 looks the same" || true
+      - uses: actions/upload-artifact@v7
+        with: { name: lab, path: lab }
+  show:
+    needs: compile
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v8
+        with: { name: lab, path: lab }
+      - run: |
+          iconutil -c iconset assets/icon/glimt.icns -o /tmp/ours.iconset && ls -l /tmp/ours.iconset || echo "iconutil refuses ours"
+          git show origin/main:assets/icon/glimt.icns > /tmp/old.icns
+          mk() { A=/tmp/$1.app/Contents; mkdir -p $A/MacOS $A/Resources; cp /usr/bin/true $A/MacOS/glimt; sed "s/@VERSION@/0/g;s/glimt.glimt/glimt.$1/;s/brunsten.glimt/brunsten.$1/" packaging/macos/Info.plist > $A/Info.plist; [ -z "$2" ] || cp "$2" $A/Resources/glimt.icns; [ -z "$3" ] || { cp "$3" $A/Resources/Assets.car; plutil -insert CFBundleIconName -string Glimt $A/Info.plist; }; echo "=== $1"; swift scripts/icon-preview.swift /tmp/$1.app /tmp/$1.png || true; }
+          mk old /tmp/old.icns ""
+          mk ours assets/icon/glimt.icns ""
+          mk both assets/icon/glimt.icns lab/t26/Assets.car
+          mk both12 assets/icon/glimt.icns lab/t12/Assets.car
+          mk car "" lab/t12/Assets.car
+          mk thin1 assets/icon/glimt.icns lab/s1/Assets.car
+          mk thin2 assets/icon/glimt.icns lab/s2/Assets.car

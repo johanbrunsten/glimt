@@ -23,6 +23,16 @@ cp "$BIN" "$APP/Contents/MacOS/glimt"
 cp "$ROOT/assets/icon/glimt.icns" "$APP/Contents/Resources/glimt.icns"
 sed "s/@VERSION@/$VERSION/g" "$ROOT/packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# macOS 26 and later show this one, with Liquid Glass (D-041).
+if [ -f "$ROOT/assets/icon/Assets.car" ]; then
+    cp "$ROOT/assets/icon/Assets.car" "$APP/Contents/Resources/Assets.car"
+    plutil -insert CFBundleIconName -string Glimt "$APP/Contents/Info.plist"
+elif [ -n "${CI:-}" ]; then
+    echo "assets/icon/Assets.car is missing" >&2
+    exit 1
+else
+    echo "warning: flat icon only; run scripts/compile-icon.sh first for the other" >&2
+fi
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
 # Ad hoc signature (required on Apple Silicon). One executable, so no --deep.
@@ -31,4 +41,5 @@ codesign --verify --strict --verbose=2 "$APP"
 
 # ditto keeps attributes and the signature intact.
 (cd "$OUT" && ditto -c -k --keepParent Glimt.app Glimt-macos-arm64.zip)
+ls -l "$APP/Contents/Resources" "$OUT/Glimt-macos-arm64.zip"
 echo "built $APP and $OUT/Glimt-macos-arm64.zip (version $VERSION)"
